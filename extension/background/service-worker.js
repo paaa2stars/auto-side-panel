@@ -2,6 +2,7 @@
 
 const HOST_NAME = 'com.autosidepanel.host';
 const STORAGE_ENABLED_KEY = 'enabled';
+const STORAGE_SHORTCUTS_KEY = 'panelShortcuts';
 const STORAGE_SESSIONS_KEY = 'fullscreenSessions';
 const STORAGE_LAST_STATUS_KEY = 'lastHostStatus';
 const REQUEST_TIMEOUT_MS = 10000;
@@ -19,6 +20,32 @@ function nextRequestId() {
 async function isExtensionEnabled() {
   const data = await chrome.storage.local.get({ [STORAGE_ENABLED_KEY]: true });
   return Boolean(data[STORAGE_ENABLED_KEY]);
+}
+
+async function getShortcutRules() {
+  const data = await chrome.storage.local.get({ [STORAGE_SHORTCUTS_KEY]: [] });
+  return Array.isArray(data[STORAGE_SHORTCUTS_KEY]) ? data[STORAGE_SHORTCUTS_KEY] : [];
+}
+
+function findMatchingShortcut(panel, rules) {
+  if (!panel || !Array.isArray(rules) || rules.length === 0) {
+    return null;
+  }
+  const fields = [panel.title, panel.toolbarButtonName, panel.toolbarButtonDescription]
+    .filter(Boolean)
+    .map((s) => String(s).trim().toLowerCase());
+  if (fields.length === 0) {
+    return null;
+  }
+
+  for (const rule of rules) {
+    const match = String(rule?.match || '').trim().toLowerCase();
+    if (!match || !rule.shortcut || !rule.shortcut.code) continue;
+    if (fields.some((f) => f === match || f.includes(match) || match.includes(f))) {
+      return rule.shortcut;
+    }
+  }
+  return null;
 }
 
 async function getSessions() {
@@ -241,9 +268,11 @@ async function handleVideoFullscreenEnter(sender) {
   await saveSessions(sessions);
 
   try {
+    const shortcutRules = await getShortcutRules();
     const res = await sendNativeCommand({
       action: 'enter_fullscreen',
       sessionId,
+      shortcutRules: shortcutRules.map((r) => ({ match: r.match, shortcut: r.shortcut })),
       window: windowContext
     });
 
@@ -319,11 +348,14 @@ async function finalizeFullscreenExit(windowId, options = {}) {
   try {
     if (shouldReopen) {
       const windowContext = await getWindowContext(windowId, session.tabId);
+      const shortcutRules = await getShortcutRules();
+      const matchedShortcut = findMatchingShortcut(session.savedPanel, shortcutRules);
       const res = await sendNativeCommand({
         action: 'exit_fullscreen',
         sessionId: session.sessionId,
         shouldReopen: true,
         savedPanel: session.savedPanel,
+        shortcut: matchedShortcut,
         window: windowContext
       });
 
@@ -375,13 +407,17 @@ async function queryStatusForPopup() {
       return status;
     }
 
+    const shortcutRules = await getShortcutRules();
+    const matchedShortcut = findMatchingShortcut(res.panel, shortcutRules);
     const status = {
       enabled,
       connected: true,
       platform: res.platform || 'unknown',
-      version: res.version || '1.1.0',
+      version: res.version || '1.2.0',
       accessibilityGranted: res.accessibilityGranted !== false,
       panel: res.panel || { isOpen: false },
+      matchedShortcutDisplay: matchedShortcut?.display || null,
+      shortcutCount: shortcutRules.length,
       error: res.ok ? null : res.error || null
     };
     await setLastHostStatus(status);

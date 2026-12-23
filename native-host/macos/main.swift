@@ -51,12 +51,28 @@ struct SavedPanel: Codable {
     let builtinKind: String?
 }
 
+struct ShortcutSpec: Codable {
+    let code: String
+    let meta: Bool?
+    let ctrl: Bool?
+    let alt: Bool?
+    let shift: Bool?
+    let display: String?
+}
+
+struct ShortcutRule: Codable {
+    let match: String
+    let shortcut: ShortcutSpec
+}
+
 struct IncomingMessage: Codable {
     let requestId: String?
     let action: String
     let sessionId: String?
     let shouldReopen: Bool?
     let savedPanel: SavedPanel?
+    let shortcut: ShortcutSpec?
+    let shortcutRules: [ShortcutRule]?
     let window: WindowHint?
     let browserPid: Int32?
 }
@@ -887,7 +903,86 @@ final class ChromeController {
         }
     }
 
-    func closeSidePanel(in window: AXUIElement, detected: DetectedPanel) -> Bool {
+    // MARK: - Keyboard Shortcut Dispatch (Silent, Highest Priority)
+
+    private static let codeToKeyCode: [String: CGKeyCode] = [
+        "KeyA": 0x00, "KeyS": 0x01, "KeyD": 0x02, "KeyF": 0x03, "KeyH": 0x04,
+        "KeyG": 0x05, "KeyZ": 0x06, "KeyX": 0x07, "KeyC": 0x08, "KeyV": 0x09,
+        "KeyB": 0x0B, "KeyQ": 0x0C, "KeyW": 0x0D, "KeyE": 0x0E, "KeyR": 0x0F,
+        "KeyY": 0x10, "KeyT": 0x11, "Digit1": 0x12, "Digit2": 0x13, "Digit3": 0x14,
+        "Digit4": 0x15, "Digit6": 0x16, "Digit5": 0x17, "Equal": 0x18, "Digit9": 0x19,
+        "Digit7": 0x1A, "Minus": 0x1B, "Digit8": 0x1C, "Digit0": 0x1D, "BracketRight": 0x1E,
+        "KeyO": 0x1F, "KeyU": 0x20, "BracketLeft": 0x21, "KeyI": 0x22, "KeyP": 0x23,
+        "Enter": 0x24, "KeyL": 0x25, "KeyJ": 0x26, "Quote": 0x27, "KeyK": 0x28,
+        "Semicolon": 0x29, "Backslash": 0x2A, "Comma": 0x2B, "Slash": 0x2C, "KeyN": 0x2D,
+        "KeyM": 0x2E, "Period": 0x2F, "Tab": 0x30, "Space": 0x31, "Backquote": 0x32,
+        "Backspace": 0x33, "Escape": 0x35,
+        "F1": 0x7A, "F2": 0x78, "F3": 0x63, "F4": 0x76, "F5": 0x60, "F6": 0x61,
+        "F7": 0x62, "F8": 0x64, "F9": 0x65, "F10": 0x6D, "F11": 0x67, "F12": 0x6F,
+        "ArrowLeft": 0x7B, "ArrowRight": 0x7C, "ArrowDown": 0x7D, "ArrowUp": 0x7E
+    ]
+
+    func findMatchingShortcut(panel: SavedPanel, rules: [ShortcutRule]?) -> ShortcutSpec? {
+        guard let rules, !rules.isEmpty else { return nil }
+        let fields = [panel.title, panel.toolbarButtonName, panel.toolbarButtonDescription]
+            .compactMap { $0 }
+            .map { normalizeText($0) }
+            .filter { !$0.isEmpty }
+        guard !fields.isEmpty else { return nil }
+
+        for rule in rules {
+            let normMatch = normalizeText(rule.match)
+            if normMatch.isEmpty { continue }
+            if fields.contains(where: { $0 == normMatch || $0.contains(normMatch) || normMatch.contains($0) }) {
+                return rule.shortcut
+            }
+        }
+        return nil
+    }
+
+    func sendShortcut(_ shortcut: ShortcutSpec, toBrowserPid pid: pid_t) -> Bool {
+        guard let keyCode = Self.codeToKeyCode[shortcut.code],
+              let source = CGEventSource(stateID: .combinedSessionState),
+              let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
+        else {
+            return false
+        }
+
+        var flags: CGEventFlags = []
+        if shortcut.meta == true { flags.insert(.maskCommand) }
+        if shortcut.ctrl == true { flags.insert(.maskControl) }
+        if shortcut.alt == true { flags.insert(.maskAlternate) }
+        if shortcut.shift == true { flags.insert(.maskShift) }
+
+        keyDown.flags = flags
+        keyUp.flags = flags
+
+        let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        keyDown.timestamp = now
+        keyUp.timestamp = now + 2_000_000
+
+        keyDown.postToPid(pid)
+        keyUp.postToPid(pid)
+        return true
+    }
+
+    func browserPid(for app: AXUIElement) -> pid_t? {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(app, &pid) == .success, pid > 0 else { return nil }
+        return pid
+    }
+
+    func closeSidePanel(in window: AXUIElement, app: AXUIElement, detected: DetectedPanel, shortcut: ShortcutSpec? = nil) -> Bool {
+        // Priority 1: Silent user-configured shortcut
+        if let shortcut, let pid = browserPid(for: app) {
+            if sendShortcut(shortcut, toBrowserPid: pid),
+               waitForSidePanelState(in: window, expectedOpen: false, timeoutMs: 220) {
+                return true
+            }
+        }
+
+        // Priority 2: Direct side panel close button (silent, no menu flash)
         if let closeBtn = detected.closeButton {
             _ = axPress(closeBtn)
             if waitForSidePanelState(in: window, expectedOpen: false, timeoutMs: 450) {
@@ -908,13 +1003,29 @@ final class ChromeController {
         return !isSidePanelOpenFast(in: window)
     }
 
-    func reopenSidePanel(app: AXUIElement, hint: WindowHint?, savedPanel: SavedPanel?) -> (reopened: Bool, reason: String) {
+    func reopenSidePanel(app: AXUIElement, hint: WindowHint?, savedPanel: SavedPanel?, shortcut: ShortcutSpec? = nil) -> (reopened: Bool, reason: String) {
         guard let window = findTargetWindow(app: app, hint: hint) else {
             return (false, "window_not_found")
         }
 
         if isSidePanelOpenFast(in: window) {
             return (false, "already_open")
+        }
+
+        // Priority 1: Silent user-configured shortcut (zero UI flash, fastest)
+        if let shortcut, let pid = browserPid(for: app) {
+            // Brief retry loop in case Chrome is still finishing fullscreen exit transition
+            for attempt in 0..<3 {
+                if attempt > 0 { Thread.sleep(forTimeInterval: 0.12) }
+                let curWin = findTargetWindow(app: app, hint: hint) ?? window
+                if isSidePanelOpenFast(in: curWin) {
+                    return (true, "reopened_via_shortcut")
+                }
+                if sendShortcut(shortcut, toBrowserPid: pid),
+                   waitForSidePanelState(in: curWin, expectedOpen: true, timeoutMs: 300) {
+                    return (true, "reopened_via_shortcut")
+                }
+            }
         }
 
         // Wait briefly only until the toolbar becomes available after fullscreen exit
@@ -932,7 +1043,7 @@ final class ChromeController {
             Thread.sleep(forTimeInterval: 0.05)
         }
 
-        // Strategy 1: Pinned or directly matched toolbar button (instant, no popup flash)
+        // Priority 2: Pinned or directly matched toolbar button (silent, no popup flash)
         if let saved = savedPanel,
            let btn = findBestRestoreToolbarButton(buttons: buttons, saved: saved) {
             _ = axPress(btn.element)
@@ -941,7 +1052,7 @@ final class ChromeController {
             }
         }
 
-        // Strategy 2: Chrome built-in menu bar items
+        // Priority 3: Chrome built-in menu bar items
         if let kind = savedPanel?.builtinKind {
             if reopenViaMenuBar(app: app, builtinKind: kind) {
                 if waitForSidePanelState(in: currentWindow, expectedOpen: true, timeoutMs: 700) {
@@ -950,7 +1061,7 @@ final class ChromeController {
             }
         }
 
-        // Strategy 3: Unpinned extension via Extensions toolbar menu
+        // Priority 4: Unpinned extension via Extensions toolbar menu (fallback, with scroll-to-visible)
         if let title = savedPanel?.title, !title.isEmpty {
             if reopenViaExtensionsMenu(app: app, window: currentWindow, toolbarButtons: buttons, extensionTitle: title) {
                 if waitForSidePanelState(in: currentWindow, expectedOpen: true, timeoutMs: 700) {
@@ -959,7 +1070,7 @@ final class ChromeController {
             }
         }
 
-        // Strategy 4: Generic "Show side panel" button if present
+        // Priority 5: Generic "Show side panel" button if present
         if let genericBtn = buttons.first(where: { btn in
             let text = "\(btn.title) \(btn.description) \(btn.help)".lowercased()
             return genericOpenSidePanelLabels.contains { text.contains($0) }
@@ -1054,6 +1165,21 @@ final class ChromeController {
         return false
     }
 
+    private func extractTitleCandidates(_ rawTitle: String) -> [String] {
+        let full = normalizeText(rawTitle)
+        var candidates: [String] = []
+        if !full.isEmpty { candidates.append(full) }
+        for sep in [": ", "：", " - ", " — "] {
+            if let range = rawTitle.range(of: sep) {
+                let prefix = normalizeText(String(rawTitle[..<range.lowerBound]))
+                if prefix.count >= 2 && !candidates.contains(prefix) {
+                    candidates.append(prefix)
+                }
+            }
+        }
+        return candidates
+    }
+
     private func reopenViaExtensionsMenu(app: AXUIElement, window: AXUIElement, toolbarButtons: [AXNodeInfo], extensionTitle: String) -> Bool {
         let buttons = toolbarButtons.isEmpty ? collectToolbarButtons(in: window) : toolbarButtons
         guard let extButton = buttons.first(where: { btn in
@@ -1066,13 +1192,12 @@ final class ChromeController {
         let existingCount = ((axCopyAttribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []).count
         guard axPress(extButton.element) else { return false }
 
-        let normTitle = normalizeText(extensionTitle)
-        let deadline = Date().addingTimeInterval(0.6)
+        let titleCandidates = extractTitleCandidates(extensionTitle)
+        let deadline = Date().addingTimeInterval(0.75)
 
         while Date() < deadline {
             Thread.sleep(forTimeInterval: 0.035)
             let windows = (axCopyAttribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [window]
-            // Prioritize newly popped-up extension menu window first
             let searchOrder: [AXUIElement]
             if windows.count > existingCount {
                 searchOrder = windows.filter { !CFEqual($0, window) } + [window]
@@ -1080,12 +1205,18 @@ final class ChromeController {
                 searchOrder = windows
             }
             for win in searchOrder {
-                let nodes = collectChromeNodes(in: win, maxDepth: 10, maxNodes: 350)
+                let nodes = collectChromeNodes(in: win, maxDepth: 12, maxNodes: 2000)
                 if let match = nodes.first(where: { info, _ in
                     guard info.role == "AXButton" || info.role == "AXMenuItem" || info.role == "AXPopUpButton" else { return false }
                     let text = firstLineNormalized(info.primaryLabel)
-                    return !text.isEmpty && (text == normTitle || text.contains(normTitle) || normTitle.contains(text))
+                    guard !text.isEmpty, !isNavigationButton(info), !isTransientCloseButton(info) else { return false }
+                    return titleCandidates.contains { cand in
+                        text == cand || text.contains(cand) || (text.count >= 3 && cand.contains(text))
+                    }
                 }) {
+                    // Scroll into view first for items below the visible fold of the Extensions dropdown
+                    _ = AXUIElementPerformAction(match.0.element, "AXScrollToVisible" as CFString)
+                    Thread.sleep(forTimeInterval: 0.04)
                     return axPress(match.0.element)
                 }
             }
@@ -1400,8 +1531,9 @@ final class HelperSocketServer {
                     continue
                 }
 
-                let closed = controller.closeSidePanel(in: window, detected: detected)
-                logEvent("closeSidePanel closed=\(closed)")
+                let matchedShortcut = msg.shortcut ?? controller.findMatchingShortcut(panel: detected.saved, rules: msg.shortcutRules)
+                let closed = controller.closeSidePanel(in: window, app: app, detected: detected, shortcut: matchedShortcut)
+                logEvent("closeSidePanel closed=\(closed) shortcut=\(matchedShortcut?.display ?? "none")")
                 if closed, let sessionId = msg.sessionId, !sessionId.isEmpty {
                     monitor.start(
                         sessionId: sessionId,
@@ -1482,8 +1614,8 @@ final class HelperSocketServer {
                     continue
                 }
 
-                let result = controller.reopenSidePanel(app: app, hint: msg.window, savedPanel: msg.savedPanel)
-                logEvent("exit_fullscreen reopen=\(result.reopened) reason=\(result.reason)")
+                let result = controller.reopenSidePanel(app: app, hint: msg.window, savedPanel: msg.savedPanel, shortcut: msg.shortcut)
+                logEvent("exit_fullscreen reopen=\(result.reopened) reason=\(result.reason) shortcut=\(msg.shortcut?.display ?? "none")")
                 messenger.sendJSON([
                     "requestId": requestId,
                     "ok": true,

@@ -10,6 +10,7 @@ const guideBody = document.getElementById('guide-body');
 const btnAction = document.getElementById('btn-action');
 const actionFeedback = document.getElementById('action-feedback');
 const panelState = document.getElementById('panel-state');
+const btnSettings = document.getElementById('btn-settings');
 const btnRefresh = document.getElementById('btn-refresh');
 
 const INSTALLERS = {
@@ -142,8 +143,22 @@ async function renderStatus(status) {
   if (status.panel && status.panel.isOpen) {
     const title = status.panel.title ? `（${status.panel.title}）` : '';
     panelState.textContent = `侧边栏：已打开${title}`;
+    panelState.title = status.panel.title || '';
+
+    // Surface actionable tip only when current side panel is unpinned and has no shortcut configured
+    if (status.enabled && status.panel.isPinned === false && !status.matchedShortcutDisplay) {
+      showGuide(
+        '建议：开启无感恢复',
+        '当前侧边栏未固定且未配快捷键，退出全屏时需通过扩展菜单尝试恢复（列表过长时可能失败）。建议将其固定到工具栏，或在「设置」中配置快捷键。',
+        {
+          actionLabel: '配置快捷键',
+          actionMode: 'settings'
+        }
+      );
+    }
   } else {
     panelState.textContent = '侧边栏：未打开';
+    panelState.title = '';
   }
 }
 
@@ -240,7 +255,13 @@ btnAction.addEventListener('click', () => {
     void triggerInstallerDownload();
   } else if (currentActionMode === 'permission') {
     void triggerPermissionRequest();
+  } else if (currentActionMode === 'settings') {
+    void chrome.runtime.openOptionsPage();
   }
+});
+
+btnSettings.addEventListener('click', () => {
+  void chrome.runtime.openOptionsPage();
 });
 
 btnRefresh.addEventListener('click', () => {

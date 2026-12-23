@@ -34,6 +34,22 @@ namespace AutoSidePanelHost
         public string builtinKind { get; set; }
     }
 
+    internal sealed class ShortcutSpec
+    {
+        public string code { get; set; }
+        public bool meta { get; set; }
+        public bool ctrl { get; set; }
+        public bool alt { get; set; }
+        public bool shift { get; set; }
+        public string display { get; set; }
+    }
+
+    internal sealed class ShortcutRule
+    {
+        public string match { get; set; }
+        public ShortcutSpec shortcut { get; set; }
+    }
+
     internal sealed class IncomingMessage
     {
         public string requestId { get; set; }
@@ -41,6 +57,8 @@ namespace AutoSidePanelHost
         public string sessionId { get; set; }
         public bool shouldReopen { get; set; }
         public SavedPanel savedPanel { get; set; }
+        public ShortcutSpec shortcut { get; set; }
+        public List<ShortcutRule> shortcutRules { get; set; }
         public WindowHint window { get; set; }
     }
 
@@ -233,6 +251,135 @@ namespace AutoSidePanelHost
                 // Ignore access errors
             }
             return -1;
+        }
+    }
+
+    internal static class WindowsInputHelper
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct INPUT
+        {
+            public uint type;
+            public InputUnion u;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        private struct InputUnion
+        {
+            [FieldOffset(0)] public KEYBDINPUT ki;
+            [FieldOffset(0)] public MOUSEINPUT mi;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct KEYBDINPUT
+        {
+            public ushort wVk;
+            public ushort wScan;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MOUSEINPUT
+        {
+            public int dx;
+            public int dy;
+            public uint mouseData;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        private const uint INPUT_KEYBOARD = 1;
+        private const uint KEYEVENTF_KEYUP = 0x0002;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        private static readonly Dictionary<string, ushort> CodeToVk = new Dictionary<string, ushort>(StringComparer.Ordinal)
+        {
+            { "KeyA", 0x41 }, { "KeyB", 0x42 }, { "KeyC", 0x43 }, { "KeyD", 0x44 }, { "KeyE", 0x45 },
+            { "KeyF", 0x46 }, { "KeyG", 0x47 }, { "KeyH", 0x48 }, { "KeyI", 0x49 }, { "KeyJ", 0x4A },
+            { "KeyK", 0x4B }, { "KeyL", 0x4C }, { "KeyM", 0x4D }, { "KeyN", 0x4E }, { "KeyO", 0x4F },
+            { "KeyP", 0x50 }, { "KeyQ", 0x51 }, { "KeyR", 0x52 }, { "KeyS", 0x53 }, { "KeyT", 0x54 },
+            { "KeyU", 0x55 }, { "KeyV", 0x56 }, { "KeyW", 0x57 }, { "KeyX", 0x58 }, { "KeyY", 0x59 },
+            { "KeyZ", 0x5A },
+            { "Digit0", 0x30 }, { "Digit1", 0x31 }, { "Digit2", 0x32 }, { "Digit3", 0x33 }, { "Digit4", 0x34 },
+            { "Digit5", 0x35 }, { "Digit6", 0x36 }, { "Digit7", 0x37 }, { "Digit8", 0x38 }, { "Digit9", 0x39 },
+            { "F1", 0x70 }, { "F2", 0x71 }, { "F3", 0x72 }, { "F4", 0x73 }, { "F5", 0x74 }, { "F6", 0x75 },
+            { "F7", 0x76 }, { "F8", 0x77 }, { "F9", 0x78 }, { "F10", 0x79 }, { "F11", 0x7A }, { "F12", 0x7B },
+            { "Space", 0x20 }, { "Enter", 0x0D }, { "Tab", 0x09 }, { "Escape", 0x1B }, { "Backspace", 0x08 },
+            { "Minus", 0xBD }, { "Equal", 0xBB }, { "BracketLeft", 0xDB }, { "BracketRight", 0xDD },
+            { "Backslash", 0xDC }, { "Semicolon", 0xBA }, { "Quote", 0xDE }, { "Comma", 0xBC },
+            { "Period", 0xBE }, { "Slash", 0xBF }, { "Backquote", 0xC0 },
+            { "ArrowLeft", 0x25 }, { "ArrowUp", 0x26 }, { "ArrowRight", 0x27 }, { "ArrowDown", 0x28 }
+        };
+
+        public static bool SendShortcut(ShortcutSpec shortcut, AutomationElement targetWindow)
+        {
+            if (shortcut == null || string.IsNullOrEmpty(shortcut.code)) return false;
+            ushort vk;
+            if (!CodeToVk.TryGetValue(shortcut.code, out vk)) return false;
+
+            try
+            {
+                if (targetWindow != null)
+                {
+                    int hwnd = targetWindow.Current.NativeWindowHandle;
+                    if (hwnd != 0)
+                    {
+                        SetForegroundWindow(new IntPtr(hwnd));
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore focus error
+            }
+
+            var modifiers = new List<ushort>();
+            if (shortcut.ctrl) modifiers.Add(0x11);  // VK_CONTROL
+            if (shortcut.alt) modifiers.Add(0x12);   // VK_MENU
+            if (shortcut.shift) modifiers.Add(0x10); // VK_SHIFT
+            if (shortcut.meta) modifiers.Add(0x5B);  // VK_LWIN
+
+            var inputs = new List<INPUT>();
+            foreach (var mod in modifiers)
+            {
+                inputs.Add(MakeKey(mod, false));
+            }
+            inputs.Add(MakeKey(vk, false));
+            inputs.Add(MakeKey(vk, true));
+            for (int i = modifiers.Count - 1; i >= 0; i--)
+            {
+                inputs.Add(MakeKey(modifiers[i], true));
+            }
+
+            uint sent = SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+            return sent == inputs.Count;
+        }
+
+        private static INPUT MakeKey(ushort vk, bool keyUp)
+        {
+            return new INPUT
+            {
+                type = INPUT_KEYBOARD,
+                u = new InputUnion
+                {
+                    ki = new KEYBDINPUT
+                    {
+                        wVk = vk,
+                        wScan = 0,
+                        dwFlags = keyUp ? KEYEVENTF_KEYUP : 0,
+                        time = 0,
+                        dwExtraInfo = IntPtr.Zero
+                    }
+                }
+            };
         }
     }
 
@@ -715,11 +862,40 @@ namespace AutoSidePanelHost
             });
         }
 
-        public bool CloseSidePanel(AutomationElement window, DetectedPanel detected)
+        public ShortcutSpec FindMatchingShortcut(SavedPanel panel, List<ShortcutRule> rules)
         {
+            if (panel == null || rules == null || rules.Count == 0) return null;
+            var fields = new[] { panel.title, panel.toolbarButtonName, panel.toolbarButtonDescription }
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Select(Normalize)
+                .ToList();
+            if (fields.Count == 0) return null;
+
+            foreach (var rule in rules)
+            {
+                if (rule == null || rule.shortcut == null || string.IsNullOrWhiteSpace(rule.match)) continue;
+                string m = Normalize(rule.match);
+                if (fields.Any(f => f == m || f.Contains(m) || m.Contains(f)))
+                {
+                    return rule.shortcut;
+                }
+            }
+            return null;
+        }
+
+        public bool CloseSidePanel(AutomationElement window, DetectedPanel detected, ShortcutSpec shortcut = null)
+        {
+            if (shortcut != null && WindowsInputHelper.SendShortcut(shortcut, window))
+            {
+                if (WaitForSidePanelState(window, false, 240))
+                {
+                    return true;
+                }
+            }
+
             if (detected.CloseButton != null)
             {
-                if (InvokeElement(detected.CloseButton) && WaitForSidePanelState(window, false, 800))
+                if (InvokeElement(detected.CloseButton) && WaitForSidePanelState(window, false, 500))
                 {
                     return true;
                 }
@@ -729,7 +905,7 @@ namespace AutoSidePanelHost
             {
                 var buttons = CollectToolbarButtons(window);
                 var btn = FindBestRestoreToolbarButton(buttons, detected.Saved);
-                if (btn != null && InvokeElement(btn.Element) && WaitForSidePanelState(window, false, 800))
+                if (btn != null && InvokeElement(btn.Element) && WaitForSidePanelState(window, false, 500))
                 {
                     return true;
                 }
@@ -738,7 +914,7 @@ namespace AutoSidePanelHost
             return !InspectSidePanel(window).Saved.isOpen;
         }
 
-        public Tuple<bool, string> ReopenSidePanel(WindowHint hint, SavedPanel savedPanel)
+        public Tuple<bool, string> ReopenSidePanel(WindowHint hint, SavedPanel savedPanel, ShortcutSpec shortcut = null)
         {
             var window = FindTargetWindow(hint);
             if (window == null)
@@ -749,6 +925,25 @@ namespace AutoSidePanelHost
             if (InspectSidePanel(window).Saved.isOpen)
             {
                 return Tuple.Create(false, "already_open");
+            }
+
+            // Priority 1: Silent user-configured shortcut
+            if (shortcut != null)
+            {
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    if (attempt > 0) Thread.Sleep(120);
+                    var curWin = FindTargetWindow(hint) ?? window;
+                    if (InspectSidePanel(curWin).Saved.isOpen)
+                    {
+                        return Tuple.Create(true, "reopened_via_shortcut");
+                    }
+                    if (WindowsInputHelper.SendShortcut(shortcut, curWin) &&
+                        WaitForSidePanelState(curWin, true, 320))
+                    {
+                        return Tuple.Create(true, "reopened_via_shortcut");
+                    }
+                }
             }
 
             var currentWindow = window;
@@ -812,6 +1007,27 @@ namespace AutoSidePanelHost
             return Tuple.Create(false, "restore_target_not_found");
         }
 
+        private static List<string> ExtractTitleCandidates(string rawTitle)
+        {
+            var list = new List<string>();
+            string full = Normalize(rawTitle);
+            if (!string.IsNullOrEmpty(full)) list.Add(full);
+            string[] seps = { ": ", "：", " - ", " — " };
+            foreach (var sep in seps)
+            {
+                int idx = rawTitle.IndexOf(sep, StringComparison.Ordinal);
+                if (idx >= 2)
+                {
+                    string prefix = Normalize(rawTitle.Substring(0, idx));
+                    if (!string.IsNullOrEmpty(prefix) && !list.Contains(prefix))
+                    {
+                        list.Add(prefix);
+                    }
+                }
+            }
+            return list;
+        }
+
         private bool ReopenViaExtensionsMenu(AutomationElement window, string extensionTitle)
         {
             var buttons = CollectToolbarButtons(window);
@@ -825,17 +1041,35 @@ namespace AutoSidePanelHost
                 return false;
             }
 
-            Thread.Sleep(250);
-            string normTitle = Normalize(extensionTitle);
-            var nodes = CollectChromeNodes(window, 10, 800);
+            Thread.Sleep(150);
+            var candidates = ExtractTitleCandidates(extensionTitle);
+            var nodes = CollectChromeNodes(window, 12, 2000);
             var match = nodes.FirstOrDefault(n =>
             {
                 if (n.ControlType != ControlType.Button && n.ControlType != ControlType.MenuItem) return false;
+                if (IsNavigationButton(n) || IsTransientCloseButton(n)) return false;
                 string label = Normalize(n.PrimaryLabel);
-                return !string.IsNullOrEmpty(label) && (label == normTitle || label.Contains(normTitle));
+                if (string.IsNullOrEmpty(label)) return false;
+                return candidates.Any(c => label == c || label.Contains(c) || (label.Length >= 3 && c.Contains(label)));
             });
 
-            return match != null && InvokeElement(match.Element);
+            if (match == null) return false;
+
+            try
+            {
+                object scrollPattern;
+                if (match.Element.TryGetCurrentPattern(ScrollItemPattern.Pattern, out scrollPattern))
+                {
+                    ((ScrollItemPattern)scrollPattern).ScrollIntoView();
+                    Thread.Sleep(40);
+                }
+            }
+            catch
+            {
+                // Ignore scroll errors
+            }
+
+            return InvokeElement(match.Element);
         }
 
         private NodeSnapshot FindBestRestoreToolbarButton(List<NodeSnapshot> buttons, SavedPanel saved)
@@ -1151,7 +1385,8 @@ namespace AutoSidePanelHost
                             break;
                         }
 
-                        bool closed = controller.CloseSidePanel(win, detected);
+                        var matchedShortcut = msg.shortcut ?? controller.FindMatchingShortcut(detected.Saved, msg.shortcutRules);
+                        bool closed = controller.CloseSidePanel(win, detected, matchedShortcut);
                         if (closed && !string.IsNullOrEmpty(msg.sessionId))
                         {
                             monitor.Start(msg.sessionId, msg.window, controller, messenger);
@@ -1208,7 +1443,7 @@ namespace AutoSidePanelHost
                             break;
                         }
 
-                        var res = controller.ReopenSidePanel(msg.window, msg.savedPanel);
+                        var res = controller.ReopenSidePanel(msg.window, msg.savedPanel, msg.shortcut);
                         messenger.SendObject(new
                         {
                             requestId = reqId,
