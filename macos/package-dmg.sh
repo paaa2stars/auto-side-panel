@@ -8,7 +8,7 @@ APP_DIR="${BUILD_DIR}/${APP_NAME}"
 DMG_STAGING="${BUILD_DIR}/dmg-root"
 OUT_DMG="${SCRIPT_DIR}/build/AutoSidePanel-macOS.dmg"
 
-APP_VERSION="${APP_VERSION:-2.0.0}"
+APP_VERSION="${APP_VERSION:-0.1.0}"
 SIGN_MODE="release"
 for arg in "$@"; do
   case "$arg" in

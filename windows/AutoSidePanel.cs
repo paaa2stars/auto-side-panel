@@ -1536,7 +1536,7 @@ namespace AutoSidePanel
             Controls.Add(_loginToggle);
 
             Label verLbl = new Label();
-            verLbl.Text = "v2.0.0 · 纯本地运行";
+            verLbl.Text = "v0.1.0 · 纯本地运行";
             verLbl.ForeColor = Color.Gray;
             verLbl.Location = new Point(316, 480);
             verLbl.Size = new Size(128, 20);

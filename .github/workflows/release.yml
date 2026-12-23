@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v2.0.0)"
+        description: "Release tag (e.g. v0.1.0)"
         required: true
         type: string
 
@@ -20,7 +20,7 @@ jobs:
     runs-on: macos-15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install dmgbuild
         run: |
@@ -39,7 +39,7 @@ jobs:
           cp macos/build/AutoSidePanel-macOS.dmg dist/AutoSidePanel-macOS-universal.dmg
 
       - name: Upload macOS artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: macos-dmg
           path: dist/AutoSidePanel-macOS-universal.dmg
@@ -49,7 +49,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Compile AutoSidePanel-Windows.exe
         shell: pwsh
@@ -72,7 +72,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-exe
           path: dist/AutoSidePanel-Windows.exe
@@ -83,10 +83,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
@@ -118,6 +118,11 @@ jobs:
           - **Windows**: This release is unsigned. If SmartScreen prompts, click **More info → Run anyway** (更多信息 → 仍要运行).
           EOF
 
+          PRERELEASE_FLAG=""
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
               release-assets/AutoSidePanel-macOS-universal.dmg \
@@ -131,5 +136,6 @@ jobs:
               release-assets/SHA256SUMS.txt \
               --title "Auto Side Panel ${TAG}" \
               --notes-file /tmp/release-notes.md \
-              --generate-notes
+              --generate-notes \
+              $PRERELEASE_FLAG
           fi
