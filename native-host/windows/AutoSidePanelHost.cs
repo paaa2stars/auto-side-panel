@@ -685,23 +685,30 @@ namespace AutoSidePanelHost
                 (n.Bounds.Top - winTop) <= 130).ToList();
         }
 
+        private static bool IsTransientCloseButton(NodeSnapshot btn)
+        {
+            string lower = Normalize(btn.PrimaryLabel);
+            return ClosePanelExactKeywords.Any(k => lower.Contains(k)) || GenericCloseLabels.Contains(lower);
+        }
+
         private NodeSnapshot MatchToolbarButton(List<NodeSnapshot> buttons, string panelTitle)
         {
             string normTitle = Normalize(panelTitle);
+            var usable = buttons.Where(b => !IsNavigationButton(b) && !IsTransientCloseButton(b)).ToList();
 
             if (!string.IsNullOrEmpty(normTitle))
             {
-                var pressedMatch = buttons.FirstOrDefault(b => IsButtonPressed(b.Element) && ButtonMatchesTitle(b, normTitle));
+                var pressedMatch = usable.FirstOrDefault(b => IsButtonPressed(b.Element) && ButtonMatchesTitle(b, normTitle));
                 if (pressedMatch != null) return pressedMatch;
 
-                var titleMatch = buttons.FirstOrDefault(b => ButtonMatchesTitle(b, normTitle));
+                var titleMatch = usable.FirstOrDefault(b => ButtonMatchesTitle(b, normTitle));
                 if (titleMatch != null) return titleMatch;
             }
 
-            var anyPressed = buttons.FirstOrDefault(b => IsButtonPressed(b.Element) && !IsNavigationButton(b));
+            var anyPressed = usable.FirstOrDefault(b => IsButtonPressed(b.Element));
             if (anyPressed != null) return anyPressed;
 
-            return buttons.FirstOrDefault(b =>
+            return usable.FirstOrDefault(b =>
             {
                 string text = (b.Name + " " + b.HelpText).ToLowerInvariant();
                 return GenericOpenSidePanelLabels.Any(k => text.Contains(k));

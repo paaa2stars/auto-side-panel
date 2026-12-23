@@ -1,6 +1,15 @@
 (() => {
   'use strict';
 
+  // Clean up any previous listener instance if re-injected after extension reload
+  if (typeof window.__autoSidePanelCleanup === 'function') {
+    try {
+      window.__autoSidePanelCleanup();
+    } catch {
+      // Ignore cleanup errors from invalidated context
+    }
+  }
+
   const EXIT_DEBOUNCE_MS = 120;
   let isVideoFullscreen = false;
   let exitTimer = null;
@@ -13,10 +22,6 @@
     );
   }
 
-  /**
-   * Check whether a fullscreen element is a <video> or contains a <video>
-   * (including inside open shadow roots).
-   */
   function containsVideoElement(root) {
     if (!root || root.nodeType !== Node.ELEMENT_NODE) {
       return false;
@@ -28,7 +33,6 @@
       return true;
     }
 
-    // Shallow traversal for Web Components using open Shadow DOM
     const stack = [root];
     let visited = 0;
     const MAX_NODES = 1500;
@@ -128,31 +132,37 @@
     }
   }
 
-  document.addEventListener('fullscreenchange', onFullscreenChange, true);
-  document.addEventListener('webkitfullscreenchange', onFullscreenChange, true);
+  function onWebkitBeginFullscreen(event) {
+    if (event.target && event.target.tagName === 'VIDEO') {
+      handleEnterVideoFullscreen();
+    }
+  }
 
-  // Legacy Safari/WebKit video-level fullscreen events
-  document.addEventListener(
-    'webkitbeginfullscreen',
-    (event) => {
-      if (event.target && event.target.tagName === 'VIDEO') {
-        handleEnterVideoFullscreen();
-      }
-    },
-    true
-  );
+  function onWebkitEndFullscreen() {
+    handleExitVideoFullscreen(false);
+  }
 
-  document.addEventListener(
-    'webkitendfullscreen',
-    () => {
-      handleExitVideoFullscreen(false);
-    },
-    true
-  );
-
-  window.addEventListener('pagehide', () => {
+  function onPageHide() {
     if (isVideoFullscreen) {
       handleExitVideoFullscreen(true);
     }
-  });
+  }
+
+  document.addEventListener('fullscreenchange', onFullscreenChange, true);
+  document.addEventListener('webkitfullscreenchange', onFullscreenChange, true);
+  document.addEventListener('webkitbeginfullscreen', onWebkitBeginFullscreen, true);
+  document.addEventListener('webkitendfullscreen', onWebkitEndFullscreen, true);
+  window.addEventListener('pagehide', onPageHide);
+
+  window.__autoSidePanelCleanup = () => {
+    if (exitTimer !== null) {
+      clearTimeout(exitTimer);
+      exitTimer = null;
+    }
+    document.removeEventListener('fullscreenchange', onFullscreenChange, true);
+    document.removeEventListener('webkitfullscreenchange', onFullscreenChange, true);
+    document.removeEventListener('webkitbeginfullscreen', onWebkitBeginFullscreen, true);
+    document.removeEventListener('webkitendfullscreen', onWebkitEndFullscreen, true);
+    window.removeEventListener('pagehide', onPageHide);
+  };
 })();

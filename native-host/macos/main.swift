@@ -589,6 +589,18 @@ final class ChromeController {
         var isPinned: Bool?
         var closeButton = explicitCloseBtn
 
+        // Check pin/unpin toggle anywhere in window chrome nodes (Chrome 159 uses AXCheckBox AXToggleButton)
+        for (info, _) in nodes {
+            if info.role == "AXCheckBox" || info.role == "AXButton" {
+                let lower = normalizeText(info.primaryLabel)
+                if unpinLabels.contains(where: { lower == $0 || lower.hasPrefix($0) }) {
+                    isPinned = true
+                } else if pinLabels.contains(where: { lower == $0 || lower.hasPrefix($0) }) {
+                    isPinned = false
+                }
+            }
+        }
+
         if let container = sidePanelContainer {
             let panelNodes = collectChromeNodes(in: container, maxDepth: 8, maxNodes: 250)
             let containerFrame = axFrame(container)
@@ -608,12 +620,6 @@ final class ChromeController {
                                 closeCandidates.append((info, info.frame?.maxX ?? 0))
                             }
                         }
-                    }
-
-                    if unpinLabels.contains(where: { lower == $0 || lower.hasPrefix($0) }) {
-                        isPinned = true
-                    } else if pinLabels.contains(where: { lower == $0 || lower.hasPrefix($0) }) {
-                        isPinned = false
                     }
                 }
 
@@ -696,8 +702,13 @@ final class ChromeController {
         var toolbarButtons: [AXNodeInfo] = []
         for (info, _) in nodes where info.role == "AXToolbar" {
             let subNodes = collectChromeNodes(in: info.element, maxDepth: 8, maxNodes: 300)
-            for (sub, _) in subNodes where sub.role == "AXButton" || sub.role == "AXPopUpButton" || sub.role == "AXMenuButton" {
-                toolbarButtons.append(sub)
+            for (sub, _) in subNodes {
+                if sub.role == "AXButton"
+                    || sub.role == "AXPopUpButton"
+                    || sub.role == "AXMenuButton"
+                    || (sub.role == "AXCheckBox" && sub.subrole == "AXToggleButton") {
+                    toolbarButtons.append(sub)
+                }
             }
         }
         if !toolbarButtons.isEmpty {
@@ -706,7 +717,7 @@ final class ChromeController {
 
         let winTop = axFrame(window)?.minY ?? 0
         return nodes.compactMap { info, _ in
-            guard info.role == "AXButton" || info.role == "AXMenuButton" else { return nil }
+            guard info.role == "AXButton" || info.role == "AXMenuButton" || info.role == "AXPopUpButton" else { return nil }
             if let f = info.frame, (f.minY - winTop) <= 120 {
                 return info
             }
@@ -714,11 +725,22 @@ final class ChromeController {
         }
     }
 
+    private func firstLineNormalized(_ text: String) -> String {
+        let first = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        return normalizeText(first)
+    }
+
+    private func isTransientCloseButton(_ btn: AXNodeInfo) -> Bool {
+        let lower = firstLineNormalized(btn.primaryLabel)
+        return closePanelExactKeywords.contains { lower.contains($0) } || genericCloseLabels.contains(lower)
+    }
+
     private func matchToolbarButton(buttons: [AXNodeInfo], panelTitle: String?) -> AXNodeInfo? {
         let normTitle = panelTitle.map { normalizeText($0) } ?? ""
+        let usable = buttons.filter { !isNavigationButton($0) && !isTransientCloseButton($0) }
 
         if !normTitle.isEmpty {
-            if let exactPressed = buttons.first(where: { btn in
+            if let exactPressed = usable.first(where: { btn in
                 isButtonPressedOrSelected(btn.element) && buttonMatchesTitle(btn, normTitle: normTitle)
             }) {
                 return exactPressed
@@ -726,18 +748,18 @@ final class ChromeController {
         }
 
         if !normTitle.isEmpty {
-            if let matched = buttons.first(where: { buttonMatchesTitle($0, normTitle: normTitle) }) {
+            if let matched = usable.first(where: { buttonMatchesTitle($0, normTitle: normTitle) }) {
                 return matched
             }
         }
 
-        if let pressedSidePanel = buttons.first(where: { btn in
-            isButtonPressedOrSelected(btn.element) && !isNavigationButton(btn)
+        if let pressedSidePanel = usable.first(where: { btn in
+            isButtonPressedOrSelected(btn.element)
         }) {
             return pressedSidePanel
         }
 
-        if let genericBtn = buttons.first(where: { btn in
+        if let genericBtn = usable.first(where: { btn in
             let text = "\(btn.title) \(btn.description) \(btn.help)".lowercased()
             return genericOpenSidePanelLabels.contains { text.contains($0) }
         }) {
@@ -748,10 +770,12 @@ final class ChromeController {
     }
 
     private func buttonMatchesTitle(_ btn: AXNodeInfo, normTitle: String) -> Bool {
-        let fields = [btn.title, btn.description, btn.help].map { normalizeText($0) }.filter { !$0.isEmpty }
+        let fields = [btn.title, btn.description, btn.help]
+            .map { firstLineNormalized($0) }
+            .filter { !$0.isEmpty }
         for f in fields {
             if f == normTitle || f.contains(normTitle) || normTitle.contains(f) {
-                if isNavigationButton(btn) { continue }
+                if isNavigationButton(btn) || isTransientCloseButton(btn) { continue }
                 return true
             }
         }
@@ -767,6 +791,30 @@ final class ChromeController {
             "扩展程序", "扩展程序菜单", "自定义及控制 google chrome"
         ]
         return navLabels.contains(lower)
+    }
+
+    func dumpWindowChromeNodes(in window: AXUIElement) -> [[String: Any]] {
+        let nodes = collectChromeNodes(in: window, maxDepth: 14, maxNodes: 800)
+        return nodes.compactMap { info, _ in
+            let interesting = !info.title.isEmpty || !info.description.isEmpty || !info.help.isEmpty
+                || !info.identifier.isEmpty || info.role == "AXButton" || info.role == "AXToolbar"
+                || info.role == "AXSplitter" || info.role == "AXPopUpButton" || info.role == "AXMenuButton"
+            guard interesting else { return nil }
+            var dict: [String: Any] = ["role": info.role]
+            if !info.subrole.isEmpty { dict["subrole"] = info.subrole }
+            if !info.roleDescription.isEmpty { dict["roleDesc"] = info.roleDescription }
+            if !info.title.isEmpty { dict["title"] = info.title }
+            if !info.description.isEmpty { dict["desc"] = info.description }
+            if !info.help.isEmpty { dict["help"] = info.help }
+            if !info.identifier.isEmpty { dict["id"] = info.identifier }
+            if let f = info.frame {
+                dict["frame"] = [Int(f.origin.x), Int(f.origin.y), Int(f.size.width), Int(f.size.height)]
+            }
+            if info.role == "AXButton" || info.role == "AXMenuButton" {
+                dict["pressed"] = isButtonPressedOrSelected(info.element)
+            }
+            return dict
+        }
     }
 
     func closeSidePanel(in window: AXUIElement, detected: DetectedPanel) -> Bool {
@@ -952,11 +1000,11 @@ final class ChromeController {
         let normTitle = normalizeText(extensionTitle)
         let windows = (axCopyAttribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [window]
         for win in windows {
-            let nodes = collectChromeNodes(in: win, maxDepth: 10, maxNodes: 600)
+            let nodes = collectChromeNodes(in: win, maxDepth: 12, maxNodes: 800)
             if let match = nodes.first(where: { info, _ in
-                guard info.role == "AXButton" || info.role == "AXMenuItem" else { return false }
-                let text = normalizeText(info.primaryLabel)
-                return !text.isEmpty && (text == normTitle || text.contains(normTitle))
+                guard info.role == "AXButton" || info.role == "AXMenuItem" || info.role == "AXPopUpButton" else { return false }
+                let text = firstLineNormalized(info.primaryLabel)
+                return !text.isEmpty && (text == normTitle || text.contains(normTitle) || normTitle.contains(text))
             }) {
                 return axPress(match.0.element)
             }
@@ -1079,6 +1127,22 @@ final class SessionMonitor {
 
 // MARK: - Socket Server
 
+func logEvent(_ message: String) {
+    let logURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/AutoSidePanel.log")
+    let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(message)\n"
+    if let data = line.data(using: .utf8) {
+        if FileManager.default.fileExists(atPath: logURL.path),
+           let fh = try? FileHandle(forWritingTo: logURL) {
+            fh.seekToEndOfFile()
+            fh.write(data)
+            try? fh.close()
+        } else {
+            try? data.write(to: logURL)
+        }
+    }
+}
+
 func encodeToDict<T: Encodable>(_ value: T) -> [String: Any]? {
     guard let data = try? JSONEncoder().encode(value),
           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -1195,8 +1259,25 @@ final class HelperSocketServer {
                     "accessibilityGranted": granted
                 ])
 
+            case "dump_ax":
+                let trusted = controller.checkAccessibility()
+                var items: [[String: Any]] = []
+                if trusted,
+                   let app = controller.findBrowserAppElement(preferredPid: clientBrowserPid),
+                   let window = controller.findTargetWindow(app: app, hint: msg.window) {
+                    items = controller.dumpWindowChromeNodes(in: window)
+                }
+                messenger.sendJSON([
+                    "requestId": requestId,
+                    "ok": true,
+                    "accessibilityGranted": trusted,
+                    "count": items.count,
+                    "nodes": items
+                ])
+
             case "enter_fullscreen":
                 let trusted = controller.checkAccessibility()
+                logEvent("enter_fullscreen trusted=\(trusted) tabTitle=\(msg.window?.tabTitle ?? "")")
                 guard trusted else {
                     messenger.sendJSON([
                         "requestId": requestId,
@@ -1226,6 +1307,7 @@ final class HelperSocketServer {
                 }
 
                 let detected = controller.inspectSidePanel(in: window)
+                logEvent("inspect isOpen=\(detected.saved.isOpen) title=\(detected.saved.title ?? "nil") closeBtn=\(detected.closeButton != nil) toolbarBtn=\(detected.saved.toolbarButtonName ?? "nil")")
                 if !detected.saved.isOpen {
                     messenger.sendJSON([
                         "requestId": requestId,
@@ -1239,6 +1321,7 @@ final class HelperSocketServer {
                 }
 
                 let closed = controller.closeSidePanel(in: window, detected: detected)
+                logEvent("closeSidePanel closed=\(closed)")
                 if closed, let sessionId = msg.sessionId, !sessionId.isEmpty {
                     monitor.start(
                         sessionId: sessionId,
@@ -1320,6 +1403,7 @@ final class HelperSocketServer {
                 }
 
                 let result = controller.reopenSidePanel(app: app, hint: msg.window, savedPanel: msg.savedPanel)
+                logEvent("exit_fullscreen reopen=\(result.reopened) reason=\(result.reason)")
                 messenger.sendJSON([
                     "requestId": requestId,
                     "ok": true,

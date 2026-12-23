@@ -184,21 +184,27 @@ if let idx = args.firstIndex(of: "--socket"), idx + 1 < args.count {
 }
 
 // CLI diagnostic helpers when run manually in terminal
-if let first = args.first, first == "--inspect" || first == "--check-permission" || first == "--request-permission" {
+if let first = args.first,
+   first == "--inspect" || first == "--check-permission" || first == "--request-permission" || first == "--dump-ax" {
     guard let fd = connectSocket(path: socketPath, autoLaunch: true) else {
         fputs("ERROR: Auto Side Panel.app is not running.\n", stderr)
         exit(1)
     }
     defer { Darwin.close(fd) }
     let peer = FramedFD(readFD: fd, writeFD: fd)
-    let action = (first == "--request-permission") ? "request_permission" : "ping"
+    let action: String
+    switch first {
+    case "--request-permission": action = "request_permission"
+    case "--dump-ax": action = "dump_ax"
+    default: action = "ping"
+    }
     guard peer.sendJSON(["requestId": "cli", "action": action]),
           let reply = peer.readFrame()
     else {
         fputs("ERROR: No response from Auto Side Panel.app.\n", stderr)
         exit(1)
     }
-    if first == "--inspect", let str = String(data: reply, encoding: .utf8) {
+    if (first == "--inspect" || first == "--dump-ax"), let str = String(data: reply, encoding: .utf8) {
         print(str)
         exit(0)
     }

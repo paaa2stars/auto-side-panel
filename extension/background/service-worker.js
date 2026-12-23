@@ -401,12 +401,39 @@ async function queryStatusForPopup() {
   }
 }
 
+async function reinjectMonitorIntoOpenTabs() {
+  if (!chrome.scripting || typeof chrome.scripting.executeScript !== 'function') {
+    return;
+  }
+  try {
+    const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+    for (const tab of tabs) {
+      if (typeof tab.id !== 'number') continue;
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id, allFrames: true },
+          files: ['content/fullscreen-monitor.js']
+        });
+      } catch {
+        // Ignore tabs where scripting is disallowed (e.g., Chrome Web Store, discarded tabs)
+      }
+    }
+  } catch {
+    // Ignore query failures
+  }
+}
+
 // --- Top-level event registrations (MV3 requirement) ---
 
 chrome.runtime.onInstalled.addListener(async (details) => {
   if (details.reason === 'install') {
     await chrome.storage.local.set({ [STORAGE_ENABLED_KEY]: true });
   }
+  await reinjectMonitorIntoOpenTabs();
+});
+
+chrome.runtime.onStartup.addListener(async () => {
+  await reinjectMonitorIntoOpenTabs();
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
