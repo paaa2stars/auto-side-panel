@@ -22,16 +22,20 @@ Chrome 扩展 API（`chrome.sidePanel`）只能控制扩展自身的侧边栏，
 
 ### 2. 安装本地助手
 
-#### macOS
+#### 方式 A：直接从插件弹窗下载（推荐）
+
+点击 Chrome 工具栏上的 **Auto Side Panel** 图标，未连接时弹窗会自动识别你的操作系统并显示下载按钮：
+- **macOS**：点击「下载 macOS 本地助手」，解压 `AutoSidePanel-macOS-Installer.zip` 后打开 `Install-AutoSidePanel.command`；安装完成后在「系统设置 → 隐私与安全性 → 辅助功能」勾选 **Google Chrome**，回到插件点击「重新检测」。
+- **Windows**：点击「下载 Windows 本地助手」，双击运行 `Install-AutoSidePanel-Windows.cmd`；安装完成后回到插件点击「重新检测」。
+
+#### 方式 B：命令行安装（开发者）
+
+##### macOS
 
 ```bash
 chmod +x native-host/macos/*.sh
 ./native-host/macos/install.sh
 ```
-
-安装完成后：
-1. 打开 **系统设置 → 隐私与安全性 → 辅助功能**，勾选 **Google Chrome**。
-2. 点击 Chrome 工具栏的 **Auto Side Panel** 图标，确认显示「运行正常」。
 
 卸载：
 
@@ -39,19 +43,19 @@ chmod +x native-host/macos/*.sh
 ./native-host/macos/uninstall.sh
 ```
 
-#### Windows（PowerShell）
+##### Windows（PowerShell）
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\native-host\windows\install.ps1
 ```
-
-安装脚本会自动编译 `AutoSidePanelHost.exe` 到 `%LOCALAPPDATA%\AutoSidePanel\`，并注册当前用户的 Native Messaging 注册表项（无需管理员权限，也无需额外权限设置）。
 
 卸载：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\native-host\windows\uninstall.ps1
 ```
+
+> 若修改了 `native-host/macos/main.swift` 或 `native-host/windows/AutoSidePanelHost.cs`，运行 `python3 scripts/build-installers.py` 即可重新同步插件内置的双平台安装包。
 
 ## 行为说明
 

@@ -7,8 +7,40 @@ const statusDetail = document.getElementById('status-detail');
 const guideBox = document.getElementById('guide-box');
 const guideTitle = document.getElementById('guide-title');
 const guideBody = document.getElementById('guide-body');
+const btnDownload = document.getElementById('btn-download');
+const downloadFeedback = document.getElementById('download-feedback');
 const panelState = document.getElementById('panel-state');
 const btnRefresh = document.getElementById('btn-refresh');
+
+const INSTALLERS = {
+  mac: {
+    buttonLabel: '下载 macOS 本地助手',
+    assetPath: 'installers/AutoSidePanel-macOS-Installer.zip',
+    filename: 'AutoSidePanel-macOS-Installer.zip',
+    guideBody: '下载后解压并打开 Install-AutoSidePanel.command 完成安装，然后点击「重新检测」。'
+  },
+  win: {
+    buttonLabel: '下载 Windows 本地助手',
+    assetPath: 'installers/Install-AutoSidePanel-Windows.cmd',
+    filename: 'Install-AutoSidePanel-Windows.cmd',
+    guideBody: '下载后双击 Install-AutoSidePanel-Windows.cmd 完成安装，然后点击「重新检测」。'
+  }
+};
+
+let detectedOs = null;
+
+async function getCurrentOs() {
+  if (detectedOs) {
+    return detectedOs;
+  }
+  try {
+    const info = await chrome.runtime.getPlatformInfo();
+    detectedOs = info.os;
+  } catch {
+    detectedOs = 'unknown';
+  }
+  return detectedOs;
+}
 
 function setDotState(state) {
   statusDot.className = 'status-dot';
@@ -17,29 +49,57 @@ function setDotState(state) {
   }
 }
 
-function showGuide(title, body, isError = false) {
+function hideDownloadFeedback() {
+  downloadFeedback.textContent = '';
+  downloadFeedback.classList.add('hidden');
+  downloadFeedback.classList.remove('is-error');
+}
+
+function showDownloadFeedback(text, isError = false) {
+  downloadFeedback.textContent = text;
+  downloadFeedback.classList.toggle('is-error', isError);
+  downloadFeedback.classList.remove('hidden');
+}
+
+function showGuide(title, body, options = {}) {
+  const { isError = false, installer = null } = options;
   guideTitle.textContent = title;
   guideBody.textContent = body;
   guideBox.classList.toggle('is-error', isError);
   guideBox.classList.remove('hidden');
+
+  if (installer) {
+    btnDownload.textContent = installer.buttonLabel;
+    btnDownload.classList.remove('hidden');
+  } else {
+    btnDownload.classList.add('hidden');
+    hideDownloadFeedback();
+  }
 }
 
 function hideGuide() {
   guideBox.classList.add('hidden');
+  btnDownload.classList.add('hidden');
+  hideDownloadFeedback();
 }
 
-function renderStatus(status) {
+async function renderStatus(status) {
   toggleEnabled.checked = Boolean(status.enabled);
 
   if (!status.connected) {
+    const os = await getCurrentOs();
+    const installer = INSTALLERS[os] || null;
+
     setDotState('warn');
     statusTitle.textContent = '未连接本地助手';
-    statusDetail.textContent = '需要安装本机辅助程序，才能控制任意侧边栏。';
+    statusDetail.textContent = '需要安装本地助手，才能控制任意侧边栏。';
     panelState.textContent = '侧边栏：未连接';
-    showGuide(
-      '安装本地助手',
-      'macOS 运行 native-host/macos/install.sh；Windows 运行 native-host/windows/install.ps1，完成后点「重新检测」。'
-    );
+
+    if (installer) {
+      showGuide('安装本地助手', installer.guideBody, { installer });
+    } else {
+      showGuide('暂不支持当前系统', '当前仅提供 macOS 与 Windows 本地助手。');
+    }
     return;
   }
 
@@ -50,8 +110,8 @@ function renderStatus(status) {
     panelState.textContent = '侧边栏：无权限';
     showGuide(
       '开启权限步骤（macOS）',
-      '打开「系统设置 → 隐私与安全性 → 辅助功能」，勾选 Google Chrome，然后点「重新检测」。',
-      true
+      '打开「系统设置 → 隐私与安全性 → 辅助功能」，勾选 Google Chrome，然后点击「重新检测」。',
+      { isError: true }
     );
     return;
   }
@@ -77,6 +137,32 @@ function renderStatus(status) {
   }
 }
 
+async function triggerInstallerDownload() {
+  const os = await getCurrentOs();
+  const installer = INSTALLERS[os];
+  if (!installer) {
+    return;
+  }
+
+  btnDownload.disabled = true;
+  hideDownloadFeedback();
+
+  try {
+    const url = chrome.runtime.getURL(installer.assetPath);
+    await chrome.downloads.download({
+      url,
+      filename: installer.filename,
+      conflictAction: 'uniquify',
+      saveAs: false
+    });
+    showDownloadFeedback('已开始下载，请打开下载的文件完成安装。');
+  } catch (err) {
+    showDownloadFeedback(`下载失败：${err.message || '请重试'}`, true);
+  } finally {
+    btnDownload.disabled = false;
+  }
+}
+
 async function refreshStatus() {
   btnRefresh.disabled = true;
   setDotState('');
@@ -85,9 +171,9 @@ async function refreshStatus() {
 
   try {
     const status = await chrome.runtime.sendMessage({ type: 'POPUP_GET_STATUS' });
-    renderStatus(status);
+    await renderStatus(status);
   } catch (err) {
-    renderStatus({
+    await renderStatus({
       enabled: toggleEnabled.checked,
       connected: false,
       error: err.message
@@ -108,6 +194,10 @@ toggleEnabled.addEventListener('change', async () => {
   } catch {
     toggleEnabled.checked = !nextEnabled;
   }
+});
+
+btnDownload.addEventListener('click', () => {
+  void triggerInstallerDownload();
 });
 
 btnRefresh.addEventListener('click', () => {

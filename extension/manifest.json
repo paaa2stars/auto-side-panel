@@ -7,7 +7,8 @@
   "permissions": [
     "storage",
     "nativeMessaging",
-    "tabs"
+    "tabs",
+    "downloads"
   ],
   "icons": {
     "16": "icons/icon-16.png",
