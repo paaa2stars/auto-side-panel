@@ -3,6 +3,7 @@ import Foundation
 
 final class InstallerWindowController: NSWindowController {
     private let hostName = "com.autosidepanel.host"
+    private let agentLabel = "com.autosidepanel.helper"
     private let defaultExtId = "gmmdjjeopefcaehplgjldldlbobpljie"
 
     private let statusDot = NSView()
@@ -17,8 +18,17 @@ final class InstallerWindowController: NSWindowController {
             .appendingPathComponent("Library/Application Support/AutoSidePanel", isDirectory: true)
     }
 
+    private var installedHelperAppURL: URL {
+        installDir.appendingPathComponent("Auto Side Panel Helper.app", isDirectory: true)
+    }
+
     private var installedBinaryURL: URL {
-        installDir.appendingPathComponent("auto-side-panel-host")
+        installedHelperAppURL.appendingPathComponent("Contents/MacOS/auto-side-panel-host")
+    }
+
+    private var launchAgentPlistURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/\(agentLabel).plist")
     }
 
     private var chromeManifestURL: URL {
@@ -26,15 +36,13 @@ final class InstallerWindowController: NSWindowController {
             .appendingPathComponent("Library/Application Support/Google/Chrome/NativeMessagingHosts/\(hostName).json")
     }
 
-    private var bundledHostURL: URL? {
-        Bundle.main.executableURL?
-            .deletingLastPathComponent()
-            .appendingPathComponent("auto-side-panel-host")
+    private var bundledHelperAppURL: URL? {
+        Bundle.main.resourceURL?.appendingPathComponent("Auto Side Panel Helper.app", isDirectory: true)
     }
 
     init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 250),
+            contentRect: NSRect(x: 0, y: 0, width: 430, height: 255),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -68,7 +76,6 @@ final class InstallerWindowController: NSWindowController {
             rootStack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -20)
         ])
 
-        // Header row: icon + title + status
         let headerRow = NSStackView()
         headerRow.orientation = .horizontal
         headerRow.alignment = .centerY
@@ -115,13 +122,11 @@ final class InstallerWindowController: NSWindowController {
         headerRow.addArrangedSubview(iconView)
         headerRow.addArrangedSubview(titleCol)
 
-        // Description box
         detailLabel.font = NSFont.systemFont(ofSize: 13)
         detailLabel.textColor = .labelColor
         detailLabel.maximumNumberOfLines = 4
-        detailLabel.preferredMaxLayoutWidth = 372
+        detailLabel.preferredMaxLayoutWidth = 382
 
-        // Action row
         let actionRow = NSStackView()
         actionRow.orientation = .horizontal
         actionRow.alignment = .centerY
@@ -160,6 +165,7 @@ final class InstallerWindowController: NSWindowController {
 
     private func isInstalled() -> Bool {
         FileManager.default.isExecutableFile(atPath: installedBinaryURL.path)
+            && FileManager.default.fileExists(atPath: launchAgentPlistURL.path)
             && FileManager.default.fileExists(atPath: chromeManifestURL.path)
     }
 
@@ -167,15 +173,15 @@ final class InstallerWindowController: NSWindowController {
         if isInstalled() {
             statusDot.layer?.backgroundColor = NSColor.systemGreen.cgColor
             statusLabel.stringValue = "已安装"
-            detailLabel.stringValue = customMessage ?? "本地助手已就绪。请在「系统设置 → 隐私与安全性 → 辅助功能」中勾选 Google Chrome，然后回到 Chrome 插件点击「重新检测」。"
-            primaryButton.title = "打开辅助功能设置"
+            detailLabel.stringValue = customMessage ?? "独立后台服务已就绪。请在系统「辅助功能」列表中开启 Auto Side Panel Helper（无需授权 Chrome），然后回到插件点击「重新检测」。"
+            primaryButton.title = "请求辅助功能权限"
             secondaryButton.title = "重新安装"
             secondaryButton.isHidden = false
             uninstallButton.isHidden = false
         } else {
             statusDot.layer?.backgroundColor = NSColor.systemOrange.cgColor
             statusLabel.stringValue = "未安装"
-            detailLabel.stringValue = customMessage ?? "安装本地助手后，Chrome 在视频全屏时会自动收起任意侧边栏，退出全屏后自动恢复。"
+            detailLabel.stringValue = customMessage ?? "安装独立本地助手后，Chrome 在视频全屏时会自动收起任意侧边栏，退出全屏后自动恢复（无需授予 Chrome 系统权限）。"
             primaryButton.title = "安装本地助手"
             secondaryButton.isHidden = true
             uninstallButton.isHidden = true
@@ -184,7 +190,7 @@ final class InstallerWindowController: NSWindowController {
 
     @objc private func onPrimaryClick() {
         if isInstalled() {
-            openAccessibilitySettings()
+            requestHelperPermission()
         } else {
             performInstall()
         }
@@ -198,34 +204,77 @@ final class InstallerWindowController: NSWindowController {
         performUninstall()
     }
 
-    private func openAccessibilitySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
+    @discardableResult
+    private func runProcess(_ executable: String, _ arguments: [String]) -> Int32 {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = arguments
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus
+        } catch {
+            return -1
+        }
+    }
+
+    private func requestHelperPermission() {
+        let code = runProcess(installedBinaryURL.path, ["--request-permission"])
+        if code == 0 {
+            refreshUI(customMessage: "辅助功能权限已开启！现在可以回到 Chrome 插件点击「重新检测」。")
+        } else {
+            refreshUI(customMessage: "已触发系统授权弹窗，请在「辅助功能」列表中开启 Auto Side Panel Helper，然后回到 Chrome 插件点击「重新检测」。")
         }
     }
 
     private func performInstall() {
-        guard let sourceHost = bundledHostURL,
-              FileManager.default.isExecutableFile(atPath: sourceHost.path)
+        guard let sourceHelperApp = bundledHelperAppURL,
+              FileManager.default.fileExists(atPath: sourceHelperApp.path)
         else {
-            showAlert(title: "安装包不完整", message: "未找到内置本地助手程序，请重新下载安装包。")
+            showAlert(title: "安装包不完整", message: "未找到内置 Auto Side Panel Helper.app，请重新构建安装包。")
             return
         }
 
         let fm = FileManager.default
+        let uid = getuid()
         do {
+            _ = runProcess("/bin/launchctl", ["bootout", "gui/\(uid)/\(agentLabel)"])
+
             try fm.createDirectory(at: installDir, withIntermediateDirectories: true)
-            if fm.fileExists(atPath: installedBinaryURL.path) {
-                try fm.removeItem(at: installedBinaryURL)
+            if fm.fileExists(atPath: installedHelperAppURL.path) {
+                try fm.removeItem(at: installedHelperAppURL)
             }
-            try fm.copyItem(at: sourceHost, to: installedBinaryURL)
-            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: installedBinaryURL.path)
+            try fm.copyItem(at: sourceHelperApp, to: installedHelperAppURL)
+
+            try writeLaunchAgentPlist()
+            _ = runProcess("/bin/launchctl", ["bootstrap", "gui/\(uid)", launchAgentPlistURL.path])
+            _ = runProcess("/bin/launchctl", ["kickstart", "-k", "gui/\(uid)/\(agentLabel)"])
 
             try writeManifests()
-            refreshUI(customMessage: "安装成功！接下来请点击「打开辅助功能设置」勾选 Google Chrome，然后回到 Chrome 插件点击「重新检测」。")
+
+            Thread.sleep(forTimeInterval: 0.35)
+            requestHelperPermission()
         } catch {
             showAlert(title: "安装失败", message: error.localizedDescription)
         }
+    }
+
+    private func writeLaunchAgentPlist() throws {
+        let fm = FileManager.default
+        let agentsDir = launchAgentPlistURL.deletingLastPathComponent()
+        try fm.createDirectory(at: agentsDir, withIntermediateDirectories: true)
+
+        let plistDict: [String: Any] = [
+            "Label": agentLabel,
+            "ProgramArguments": [installedBinaryURL.path, "--daemon"],
+            "RunAtLoad": true,
+            "KeepAlive": true,
+            "ProcessType": "Interactive"
+        ]
+        let data = try PropertyListSerialization.data(fromPropertyList: plistDict, format: .xml, options: 0)
+        try data.write(to: launchAgentPlistURL, options: .atomic)
     }
 
     private func writeManifests() throws {
@@ -252,7 +301,7 @@ final class InstallerWindowController: NSWindowController {
 
         let manifestObj: [String: Any] = [
             "name": hostName,
-            "description": "Auto Side Panel macOS native messaging host",
+            "description": "Auto Side Panel macOS native messaging bridge",
             "path": installedBinaryURL.path,
             "type": "stdio",
             "allowed_origins": [
@@ -270,6 +319,10 @@ final class InstallerWindowController: NSWindowController {
 
     private func performUninstall() {
         let fm = FileManager.default
+        let uid = getuid()
+        _ = runProcess("/bin/launchctl", ["bootout", "gui/\(uid)/\(agentLabel)"])
+        try? fm.removeItem(at: launchAgentPlistURL)
+
         let appSupport = fm.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support", isDirectory: true)
 
@@ -287,7 +340,7 @@ final class InstallerWindowController: NSWindowController {
         }
         try? fm.removeItem(at: installDir)
 
-        refreshUI(customMessage: "已卸载本地助手。")
+        refreshUI(customMessage: "已卸载本地助手并清理后台服务。")
     }
 
     private func showAlert(title: String, message: String) {

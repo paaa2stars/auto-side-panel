@@ -361,11 +361,25 @@ async function queryStatusForPopup() {
       window: windowContext
     });
 
+    if (res.ok === false && res.error === 'daemon_not_running') {
+      const status = {
+        enabled,
+        connected: false,
+        state: 'not_installed',
+        accessibilityGranted: false,
+        panel: { isOpen: false },
+        error: '本地助手后台服务未运行'
+      };
+      await setLastHostStatus(status);
+      disconnectNativePortIfIdle();
+      return status;
+    }
+
     const status = {
       enabled,
       connected: true,
       platform: res.platform || 'unknown',
-      version: res.version || '1.0.0',
+      version: res.version || '1.1.0',
       accessibilityGranted: res.accessibilityGranted !== false,
       panel: res.panel || { isOpen: false },
       error: res.ok ? null : res.error || null
@@ -426,6 +440,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       const status = await queryStatusForPopup();
       sendResponse(status);
+    })();
+    return true;
+  }
+
+  if (message.type === 'POPUP_REQUEST_PERMISSION') {
+    (async () => {
+      try {
+        const res = await sendNativeCommand({ action: 'request_permission' });
+        disconnectNativePortIfIdle();
+        sendResponse({
+          ok: Boolean(res.ok),
+          accessibilityGranted: Boolean(res.accessibilityGranted),
+          error: res.error || null
+        });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          accessibilityGranted: false,
+          error: err.message
+        });
+      }
     })();
     return true;
   }

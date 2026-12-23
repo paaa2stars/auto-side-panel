@@ -1,6 +1,22 @@
 import ApplicationServices
 import Cocoa
+import Darwin
 import Foundation
+
+// MARK: - Constants & Socket Path
+
+let kAppSupportSubdir = "Library/Application Support/AutoSidePanel"
+let kSocketFilename = "helper.sock"
+let kLaunchAgentLabel = "com.autosidepanel.helper"
+
+func helperSupportDirectoryURL() -> URL {
+    FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(kAppSupportSubdir, isDirectory: true)
+}
+
+func helperSocketPath() -> String {
+    helperSupportDirectoryURL().appendingPathComponent(kSocketFilename).path
+}
 
 // MARK: - Protocol Models
 
@@ -30,17 +46,24 @@ struct IncomingMessage: Codable {
     let shouldReopen: Bool?
     let savedPanel: SavedPanel?
     let window: WindowHint?
+    let browserPid: Int32?
 }
 
-// MARK: - Native Messaging Framing
+// MARK: - Framing Transport (FD-based, works for stdio and Unix sockets)
 
-final class NativeMessenger {
+final class FramedMessenger {
+    private let readFD: Int32
+    private let writeFD: Int32
     private let writeLock = NSLock()
 
-    func readMessage() -> Data? {
+    init(readFD: Int32, writeFD: Int32) {
+        self.readFD = readFD
+        self.writeFD = writeFD
+    }
+
+    func readFrame() -> Data? {
         var lengthBytes = [UInt8](repeating: 0, count: 4)
-        let headerRead = readExact(into: &lengthBytes, count: 4)
-        if !headerRead {
+        guard Self.readExact(fd: readFD, into: &lengthBytes, count: 4) else {
             return nil
         }
 
@@ -54,39 +77,209 @@ final class NativeMessenger {
         }
 
         var payload = [UInt8](repeating: 0, count: Int(length))
-        guard readExact(into: &payload, count: Int(length)) else {
+        guard Self.readExact(fd: readFD, into: &payload, count: Int(length)) else {
             return nil
         }
         return Data(payload)
     }
 
-    func sendJSON(_ dict: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: dict, options: []) else {
-            return
-        }
+    @discardableResult
+    func sendFrame(_ data: Data) -> Bool {
         var length = UInt32(data.count).littleEndian
-        let header = Data(bytes: &length, count: 4)
+        var frame = Data(bytes: &length, count: 4)
+        frame.append(data)
 
         writeLock.lock()
         defer { writeLock.unlock() }
-        FileHandle.standardOutput.write(header)
-        FileHandle.standardOutput.write(data)
+        return Self.writeExact(fd: writeFD, data: frame)
     }
 
-    private func readExact(into buffer: inout [UInt8], count: Int) -> Bool {
+    @discardableResult
+    func sendJSON(_ dict: [String: Any]) -> Bool {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict, options: []) else {
+            return false
+        }
+        return sendFrame(data)
+    }
+
+    static func readExact(fd: Int32, into buffer: inout [UInt8], count: Int) -> Bool {
         var totalRead = 0
         while totalRead < count {
             let n = buffer.withUnsafeMutableBytes { rawPtr -> Int in
                 guard let base = rawPtr.baseAddress else { return -1 }
-                return Darwin.read(STDIN_FILENO, base.advanced(by: totalRead), count - totalRead)
+                return Darwin.read(fd, base.advanced(by: totalRead), count - totalRead)
             }
-            if n <= 0 {
+            if n < 0 {
+                if errno == EINTR { continue }
+                return false
+            }
+            if n == 0 {
                 return false
             }
             totalRead += n
         }
         return true
     }
+
+    static func writeExact(fd: Int32, data: Data) -> Bool {
+        var totalWritten = 0
+        let count = data.count
+        return data.withUnsafeBytes { rawPtr -> Bool in
+            guard let base = rawPtr.baseAddress else { return false }
+            while totalWritten < count {
+                let n = Darwin.write(fd, base.advanced(by: totalWritten), count - totalWritten)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    return false
+                }
+                if n == 0 {
+                    return false
+                }
+                totalWritten += n
+            }
+            return true
+        }
+    }
+}
+
+// MARK: - Unix Domain Socket Helpers
+
+func connectToDaemonSocket(path: String, retries: Int = 12, retryDelayMs: Int = 100) -> Int32? {
+    for attempt in 0..<retries {
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        if fd < 0 { return nil }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = Array(path.utf8)
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
+        if pathBytes.count >= maxLen {
+            Darwin.close(fd)
+            return nil
+        }
+
+        withUnsafeMutableBytes(of: &addr.sun_path) { rawPtr in
+            rawPtr.copyBytes(from: pathBytes)
+            rawPtr[pathBytes.count] = 0
+        }
+
+        let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
+        let res = withUnsafePointer(to: &addr) { ptr -> Int32 in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.connect(fd, sockPtr, addrLen)
+            }
+        }
+
+        if res == 0 {
+            var noSigPipe: Int32 = 1
+            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            return fd
+        }
+
+        Darwin.close(fd)
+
+        if attempt == 0 {
+            // Best-effort nudge launchd in case the LaunchAgent is loaded but not yet running
+            kickstartLaunchAgent()
+        }
+
+        if attempt + 1 < retries {
+            Thread.sleep(forTimeInterval: Double(retryDelayMs) / 1000.0)
+        }
+    }
+    return nil
+}
+
+func kickstartLaunchAgent() {
+    let uid = getuid()
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    proc.arguments = ["kickstart", "gui/\(uid)/\(kLaunchAgentLabel)"]
+    proc.standardOutput = Pipe()
+    proc.standardError = Pipe()
+    try? proc.run()
+    proc.waitUntilExit()
+}
+
+func createDaemonServerSocket(path: String) -> Int32? {
+    let dir = helperSupportDirectoryURL()
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+
+    Darwin.unlink(path)
+
+    let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+    if fd < 0 { return nil }
+
+    var addr = sockaddr_un()
+    addr.sun_family = sa_family_t(AF_UNIX)
+    let pathBytes = Array(path.utf8)
+    let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
+    if pathBytes.count >= maxLen {
+        Darwin.close(fd)
+        return nil
+    }
+
+    withUnsafeMutableBytes(of: &addr.sun_path) { rawPtr in
+        rawPtr.copyBytes(from: pathBytes)
+        rawPtr[pathBytes.count] = 0
+    }
+
+    let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
+    let bindRes = withUnsafePointer(to: &addr) { ptr -> Int32 in
+        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+            Darwin.bind(fd, sockPtr, addrLen)
+        }
+    }
+
+    guard bindRes == 0 else {
+        Darwin.close(fd)
+        return nil
+    }
+
+    Darwin.chmod(path, 0o600)
+
+    guard Darwin.listen(fd, 16) == 0 else {
+        Darwin.close(fd)
+        return nil
+    }
+
+    return fd
+}
+
+// MARK: - Process Tree Helper (No Accessibility / TCC API used)
+
+let kBrowserBundleIdentifiers: Set<String> = [
+    "com.google.Chrome",
+    "com.google.Chrome.canary",
+    "com.google.Chrome.beta",
+    "com.google.Chrome.dev",
+    "org.chromium.Chromium",
+    "com.microsoft.edgemac",
+    "com.brave.Browser"
+]
+
+func findBrowserPidInParentChain() -> pid_t? {
+    var pid = getppid()
+    var steps = 0
+    while pid > 1 && steps < 8 {
+        if let app = NSRunningApplication(processIdentifier: pid),
+           let bundleId = app.bundleIdentifier,
+           kBrowserBundleIdentifiers.contains(bundleId) {
+            return pid
+        }
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        if sysctl(&mib, 4, &info, &size, nil, 0) != 0 {
+            break
+        }
+        let nextPid = info.kp_eproc.e_ppid
+        if nextPid == pid { break }
+        pid = nextPid
+        steps += 1
+    }
+    return nil
 }
 
 // MARK: - AXUIElement Helpers
@@ -199,16 +392,6 @@ struct DetectedPanel {
 }
 
 final class ChromeController {
-    private let browserBundleIdentifiers: Set<String> = [
-        "com.google.Chrome",
-        "com.google.Chrome.canary",
-        "com.google.Chrome.beta",
-        "com.google.Chrome.dev",
-        "org.chromium.Chromium",
-        "com.microsoft.edgemac",
-        "com.brave.Browser"
-    ]
-
     private let resizeHandleKeywords = [
         "side panel resize handle",
         "侧边栏大小调整手柄",
@@ -274,16 +457,31 @@ final class ChromeController {
         AXIsProcessTrusted()
     }
 
-    // Locate the parent browser PID when launched via Chrome Native Messaging,
-    // falling back to running Chromium-based applications.
-    func findBrowserAppElement() -> AXUIElement? {
+    func requestAccessibilityPrompt() -> Bool {
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        let trusted = AXIsProcessTrustedWithOptions(options)
+        if !trusted {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        return trusted
+    }
+
+    func findBrowserAppElement(preferredPid: pid_t? = nil) -> AXUIElement? {
+        if let pid = preferredPid, pid > 1,
+           let app = NSRunningApplication(processIdentifier: pid),
+           !app.isTerminated {
+            return AXUIElementCreateApplication(pid)
+        }
+
         if let parentBrowserPid = findBrowserPidInParentChain() {
             return AXUIElementCreateApplication(parentBrowserPid)
         }
 
         let running = NSWorkspace.shared.runningApplications
         if let front = running.first(where: { app in
-            app.isActive && app.bundleIdentifier.map { browserBundleIdentifiers.contains($0) } == true
+            app.isActive && app.bundleIdentifier.map { kBrowserBundleIdentifiers.contains($0) } == true
         }) {
             return AXUIElementCreateApplication(front.processIdentifier)
         }
@@ -293,34 +491,11 @@ final class ChromeController {
         }
 
         if let anyBrowser = running.first(where: { app in
-            app.bundleIdentifier.map { browserBundleIdentifiers.contains($0) } == true
+            app.bundleIdentifier.map { kBrowserBundleIdentifiers.contains($0) } == true
         }) {
             return AXUIElementCreateApplication(anyBrowser.processIdentifier)
         }
 
-        return nil
-    }
-
-    private func findBrowserPidInParentChain() -> pid_t? {
-        var pid = getppid()
-        var steps = 0
-        while pid > 1 && steps < 8 {
-            if let app = NSRunningApplication(processIdentifier: pid),
-               let bundleId = app.bundleIdentifier,
-               browserBundleIdentifiers.contains(bundleId) {
-                return pid
-            }
-            var info = kinfo_proc()
-            var size = MemoryLayout<kinfo_proc>.stride
-            var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-            if sysctl(&mib, 4, &info, &size, nil, 0) != 0 {
-                break
-            }
-            let nextPid = info.kp_eproc.e_ppid
-            if nextPid == pid { break }
-            pid = nextPid
-            steps += 1
-        }
         return nil
     }
 
@@ -369,7 +544,6 @@ final class ChromeController {
         return windows.first
     }
 
-    // Collect browser Chrome UI nodes while skipping AXWebArea subtrees for speed and precision.
     private func collectChromeNodes(in root: AXUIElement, maxDepth: Int = 14, maxNodes: Int = 1200) -> [(AXNodeInfo, AXUIElement?)] {
         var result: [(AXNodeInfo, AXUIElement?)] = []
         var stack: [(AXUIElement, AXUIElement?, Int)] = [(root, nil, 0)]
@@ -403,33 +577,15 @@ final class ChromeController {
     private func classifyBuiltinKind(title: String) -> String? {
         let lower = normalizeText(title)
         if lower.isEmpty { return nil }
-        if lower.contains("bookmark") || lower.contains("书签") || lower.contains("書籤") {
-            return "bookmarks"
-        }
-        if lower.contains("reading list") || lower.contains("阅读清单") || lower.contains("閱讀清單") {
-            return "reading_list"
-        }
-        if lower.contains("reading mode") || lower.contains("阅读模式") || lower.contains("閱讀模式") {
-            return "reading_mode"
-        }
-        if lower.contains("history") || lower.contains("历史记录") || lower.contains("歷史記錄") {
-            return "history"
-        }
-        if lower.contains("gemini") {
-            return "gemini"
-        }
-        if lower.contains("google lens") || lower.contains("智能镜头") || lower.contains("智慧鏡頭") {
-            return "lens"
-        }
-        if lower.contains("google search") || lower.contains("google 搜索") || lower.contains("google 搜尋") {
-            return "google_search"
-        }
-        if lower.contains("customize chrome") || lower.contains("自定义 chrome") {
-            return "customize_chrome"
-        }
-        if lower.contains("other devices") || lower.contains("其他设备") {
-            return "other_devices"
-        }
+        if lower.contains("bookmark") || lower.contains("书签") || lower.contains("書籤") { return "bookmarks" }
+        if lower.contains("reading list") || lower.contains("阅读清单") || lower.contains("閱讀清單") { return "reading_list" }
+        if lower.contains("reading mode") || lower.contains("阅读模式") || lower.contains("閱讀模式") { return "reading_mode" }
+        if lower.contains("history") || lower.contains("历史记录") || lower.contains("歷史記錄") { return "history" }
+        if lower.contains("gemini") { return "gemini" }
+        if lower.contains("google lens") || lower.contains("智能镜头") || lower.contains("智慧鏡頭") { return "lens" }
+        if lower.contains("google search") || lower.contains("google 搜索") || lower.contains("google 搜尋") { return "google_search" }
+        if lower.contains("customize chrome") || lower.contains("自定义 chrome") { return "customize_chrome" }
+        if lower.contains("other devices") || lower.contains("其他设备") { return "other_devices" }
         return nil
     }
 
@@ -481,7 +637,6 @@ final class ChromeController {
             }
         }
 
-        // If we found an explicit close button or resize handle, walk up to find a reasonable container
         if sidePanelContainer == nil, let anchor = explicitCloseBtn ?? resizeHandle {
             sidePanelContainer = findEnclosingSidePanelContainer(from: anchor, windowFrame: windowFrame)
         }
@@ -535,7 +690,6 @@ final class ChromeController {
                     }
                 }
 
-                // Header title detection: text or combobox near top of side panel
                 if panelTitle == nil && (info.role == "AXStaticText" || info.role == "AXHeading" || info.role == "AXPopUpButton" || info.role == "AXComboBox") {
                     if !label.isEmpty && !isGenericSidePanelLabel(lower) {
                         if let cf = containerFrame, let nf = info.frame {
@@ -614,7 +768,6 @@ final class ChromeController {
     private func collectToolbarButtons(in window: AXUIElement, allNodes: [(AXNodeInfo, AXUIElement?)]? = nil) -> [AXNodeInfo] {
         let nodes = allNodes ?? collectChromeNodes(in: window, maxDepth: 12, maxNodes: 1000)
 
-        // First look inside explicit AXToolbar nodes
         var toolbarButtons: [AXNodeInfo] = []
         for (info, _) in nodes where info.role == "AXToolbar" {
             let subNodes = collectChromeNodes(in: info.element, maxDepth: 8, maxNodes: 300)
@@ -626,7 +779,6 @@ final class ChromeController {
             return toolbarButtons
         }
 
-        // Fallback: buttons near the top of the window (top 110px)
         let winTop = axFrame(window)?.minY ?? 0
         return nodes.compactMap { info, _ in
             guard info.role == "AXButton" || info.role == "AXMenuButton" else { return nil }
@@ -640,7 +792,6 @@ final class ChromeController {
     private func matchToolbarButton(buttons: [AXNodeInfo], panelTitle: String?) -> AXNodeInfo? {
         let normTitle = panelTitle.map { normalizeText($0) } ?? ""
 
-        // 1. Pressed/selected button matching title
         if !normTitle.isEmpty {
             if let exactPressed = buttons.first(where: { btn in
                 isButtonPressedOrSelected(btn.element) && buttonMatchesTitle(btn, normTitle: normTitle)
@@ -649,21 +800,18 @@ final class ChromeController {
             }
         }
 
-        // 2. Any button matching panel title
         if !normTitle.isEmpty {
             if let matched = buttons.first(where: { buttonMatchesTitle($0, normTitle: normTitle) }) {
                 return matched
             }
         }
 
-        // 3. Any pressed button that looks like a side panel toggle
         if let pressedSidePanel = buttons.first(where: { btn in
             isButtonPressedOrSelected(btn.element) && !isNavigationButton(btn)
         }) {
             return pressedSidePanel
         }
 
-        // 4. Generic "Show side panel" button
         if let genericBtn = buttons.first(where: { btn in
             let text = "\(btn.title) \(btn.description) \(btn.help)".lowercased()
             return genericOpenSidePanelLabels.contains { text.contains($0) }
@@ -678,7 +826,6 @@ final class ChromeController {
         let fields = [btn.title, btn.description, btn.help].map { normalizeText($0) }.filter { !$0.isEmpty }
         for f in fields {
             if f == normTitle || f.contains(normTitle) || normTitle.contains(f) {
-                // Avoid matching generic navigation/extensions menu buttons by accident
                 if isNavigationButton(btn) { continue }
                 return true
             }
@@ -705,7 +852,6 @@ final class ChromeController {
             }
         }
 
-        // Fallback: click matched toolbar button to toggle closed
         if let btnName = detected.saved.toolbarButtonName {
             let buttons = collectToolbarButtons(in: window)
             if let btn = buttons.first(where: { buttonMatchesSaved($0, saved: detected.saved, preferredName: btnName) }) {
@@ -720,7 +866,6 @@ final class ChromeController {
     }
 
     func reopenSidePanel(app: AXUIElement, hint: WindowHint?, savedPanel: SavedPanel?) -> (reopened: Bool, reason: String) {
-        // Wait for macOS fullscreen exit transition so toolbar becomes interactive again
         Thread.sleep(forTimeInterval: 0.32)
 
         guard let window = findTargetWindow(app: app, hint: hint) else {
@@ -731,7 +876,6 @@ final class ChromeController {
             return (false, "already_open")
         }
 
-        // Retry toolbar lookup while fullscreen exit animation finishes
         for attempt in 0..<6 {
             let currentWindow = findTargetWindow(app: app, hint: hint) ?? window
             if inspectSidePanel(in: currentWindow).saved.isOpen {
@@ -740,7 +884,6 @@ final class ChromeController {
 
             let buttons = collectToolbarButtons(in: currentWindow)
 
-            // Strategy 1: Match saved toolbar button name / description / panel title
             if let saved = savedPanel {
                 if let btn = findBestRestoreToolbarButton(buttons: buttons, saved: saved) {
                     _ = axPress(btn.element)
@@ -758,7 +901,6 @@ final class ChromeController {
 
         let currentWindow = findTargetWindow(app: app, hint: hint) ?? window
 
-        // Strategy 2: Chrome built-in menu bar items (for unpinned built-in panels)
         if let kind = savedPanel?.builtinKind {
             if reopenViaMenuBar(app: app, builtinKind: kind) {
                 if waitForSidePanelState(in: currentWindow, expectedOpen: true, timeoutMs: 1000) {
@@ -767,7 +909,6 @@ final class ChromeController {
             }
         }
 
-        // Strategy 3: Unpinned extension via Extensions toolbar menu
         if let title = savedPanel?.title, !title.isEmpty {
             if reopenViaExtensionsMenu(app: app, window: currentWindow, extensionTitle: title) {
                 if waitForSidePanelState(in: currentWindow, expectedOpen: true, timeoutMs: 1000) {
@@ -776,7 +917,6 @@ final class ChromeController {
             }
         }
 
-        // Strategy 4: Generic "Show side panel" button if present
         let buttons = collectToolbarButtons(in: currentWindow)
         if let genericBtn = buttons.first(where: { btn in
             let text = "\(btn.title) \(btn.description) \(btn.help)".lowercased()
@@ -917,14 +1057,15 @@ final class ChromeController {
 final class SessionMonitor {
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "com.autosidepanel.monitor", qos: .utility)
-    private var activeSessions: [String: Bool] = [:] // sessionId -> userToggled
+    private var activeSessions: [String: Bool] = [:]
     private var timers: [String: DispatchSourceTimer] = [:]
 
     func start(
         sessionId: String,
+        preferredPid: pid_t?,
         windowHint: WindowHint?,
         controller: ChromeController,
-        messenger: NativeMessenger
+        messenger: FramedMessenger
     ) {
         stop(sessionId: sessionId)
 
@@ -933,7 +1074,6 @@ final class SessionMonitor {
         lock.unlock()
 
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        // 500ms grace period after auto-close, then poll every 250ms
         timer.schedule(deadline: .now() + .milliseconds(500), repeating: .milliseconds(250))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
@@ -943,7 +1083,7 @@ final class SessionMonitor {
             }
 
             guard controller.checkAccessibility(),
-                  let app = controller.findBrowserAppElement(),
+                  let app = controller.findBrowserAppElement(preferredPid: preferredPid),
                   let window = controller.findTargetWindow(app: app, hint: windowHint)
             else {
                 return
@@ -981,6 +1121,15 @@ final class SessionMonitor {
         timer?.cancel()
     }
 
+    func stopAll() {
+        lock.lock()
+        let allTimers = Array(timers.values)
+        timers.removeAll()
+        activeSessions.removeAll()
+        lock.unlock()
+        allTimers.forEach { $0.cancel() }
+    }
+
     private func stopTimerOnly(sessionId: String) {
         lock.lock()
         let timer = timers.removeValue(forKey: sessionId)
@@ -1003,7 +1152,7 @@ final class SessionMonitor {
     }
 }
 
-// MARK: - JSON Encoding Helper
+// MARK: - Protocol Handler (Runs inside Daemon or Direct Mode)
 
 func encodeToDict<T: Encodable>(_ value: T) -> [String: Any]? {
     guard let data = try? JSONEncoder().encode(value),
@@ -1014,241 +1163,397 @@ func encodeToDict<T: Encodable>(_ value: T) -> [String: Any]? {
     return obj
 }
 
-// MARK: - CLI Diagnostic Mode
+func serveConnection(messenger: FramedMessenger, controller: ChromeController) {
+    let monitor = SessionMonitor()
+    defer { monitor.stopAll() }
 
-func runDiagnosticCommand(_ arg: String, controller: ChromeController) -> Int32 {
-    let trusted = controller.checkAccessibility()
-    if arg == "--check-permission" {
-        print("accessibilityGranted=\(trusted)")
-        return trusted ? 0 : 2
+    let decoder = JSONDecoder()
+    var clientBrowserPid: pid_t? = nil
+
+    while let data = messenger.readFrame() {
+        guard let msg = try? decoder.decode(IncomingMessage.self, from: data) else {
+            messenger.sendJSON([
+                "ok": false,
+                "platform": "macos",
+                "error": "invalid_json"
+            ])
+            continue
+        }
+
+        if msg.action == "_register_bridge" {
+            if let pid = msg.browserPid, pid > 1 {
+                clientBrowserPid = pid
+            }
+            continue
+        }
+
+        let requestId = msg.requestId ?? ""
+        let trusted = controller.checkAccessibility()
+
+        switch msg.action {
+        case "ping":
+            var panelDict: [String: Any] = ["isOpen": false]
+            if trusted,
+               let app = controller.findBrowserAppElement(preferredPid: clientBrowserPid),
+               let window = controller.findTargetWindow(app: app, hint: msg.window) {
+                let detected = controller.inspectSidePanel(in: window)
+                if let encoded = encodeToDict(detected.saved) {
+                    panelDict = encoded
+                }
+            }
+            messenger.sendJSON([
+                "requestId": requestId,
+                "ok": true,
+                "platform": "macos",
+                "version": "1.1.0",
+                "accessibilityGranted": trusted,
+                "panel": panelDict
+            ])
+
+        case "request_permission":
+            let granted = controller.requestAccessibilityPrompt()
+            messenger.sendJSON([
+                "requestId": requestId,
+                "ok": true,
+                "platform": "macos",
+                "accessibilityGranted": granted
+            ])
+
+        case "enter_fullscreen":
+            guard trusted else {
+                messenger.sendJSON([
+                    "requestId": requestId,
+                    "ok": false,
+                    "platform": "macos",
+                    "accessibilityGranted": false,
+                    "wasOpen": false,
+                    "closed": false,
+                    "error": "accessibility_not_granted"
+                ])
+                continue
+            }
+
+            guard let app = controller.findBrowserAppElement(preferredPid: clientBrowserPid),
+                  let window = controller.findTargetWindow(app: app, hint: msg.window)
+            else {
+                messenger.sendJSON([
+                    "requestId": requestId,
+                    "ok": false,
+                    "platform": "macos",
+                    "accessibilityGranted": true,
+                    "wasOpen": false,
+                    "closed": false,
+                    "error": "window_not_found"
+                ])
+                continue
+            }
+
+            let detected = controller.inspectSidePanel(in: window)
+            if !detected.saved.isOpen {
+                messenger.sendJSON([
+                    "requestId": requestId,
+                    "ok": true,
+                    "platform": "macos",
+                    "accessibilityGranted": true,
+                    "wasOpen": false,
+                    "closed": false
+                ])
+                continue
+            }
+
+            let closed = controller.closeSidePanel(in: window, detected: detected)
+            if closed, let sessionId = msg.sessionId, !sessionId.isEmpty {
+                monitor.start(
+                    sessionId: sessionId,
+                    preferredPid: clientBrowserPid,
+                    windowHint: msg.window,
+                    controller: controller,
+                    messenger: messenger
+                )
+            }
+
+            var response: [String: Any] = [
+                "requestId": requestId,
+                "ok": true,
+                "platform": "macos",
+                "accessibilityGranted": true,
+                "wasOpen": true,
+                "closed": closed
+            ]
+            if let savedDict = encodeToDict(detected.saved) {
+                response["savedPanel"] = savedDict
+            }
+            messenger.sendJSON(response)
+
+        case "exit_fullscreen":
+            let sessionId = msg.sessionId ?? ""
+            let userToggled = !sessionId.isEmpty && monitor.didUserToggle(sessionId: sessionId)
+            if !sessionId.isEmpty {
+                monitor.stop(sessionId: sessionId)
+            }
+
+            if !trusted {
+                messenger.sendJSON([
+                    "requestId": requestId,
+                    "ok": false,
+                    "platform": "macos",
+                    "accessibilityGranted": false,
+                    "reopened": false,
+                    "reason": "accessibility_not_granted"
+                ])
+                continue
+            }
+
+            if userToggled {
+                messenger.sendJSON([
+                    "requestId": requestId,
+                    "ok": true,
+                    "platform": "macos",
+                    "accessibilityGranted": true,
+                    "reopened": false,
+                    "userToggledDuringFullscreen": true,
+                    "reason": "user_toggled"
+                ])
+                continue
+            }
+
+            guard msg.shouldReopen == true else {
+                messenger.sendJSON([
+                    "requestId": requestId,
+                    "ok": true,
+                    "platform": "macos",
+                    "accessibilityGranted": true,
+                    "reopened": false,
+                    "reason": "skipped"
+                ])
+                continue
+            }
+
+            guard let app = controller.findBrowserAppElement(preferredPid: clientBrowserPid) else {
+                messenger.sendJSON([
+                    "requestId": requestId,
+                    "ok": false,
+                    "platform": "macos",
+                    "accessibilityGranted": true,
+                    "reopened": false,
+                    "reason": "browser_not_found"
+                ])
+                continue
+            }
+
+            let result = controller.reopenSidePanel(app: app, hint: msg.window, savedPanel: msg.savedPanel)
+            messenger.sendJSON([
+                "requestId": requestId,
+                "ok": true,
+                "platform": "macos",
+                "accessibilityGranted": true,
+                "reopened": result.reopened,
+                "userToggledDuringFullscreen": false,
+                "reason": result.reason
+            ])
+
+        case "stop_monitor":
+            if let sessionId = msg.sessionId, !sessionId.isEmpty {
+                monitor.stop(sessionId: sessionId)
+            }
+            messenger.sendJSON([
+                "requestId": requestId,
+                "ok": true,
+                "platform": "macos",
+                "accessibilityGranted": trusted
+            ])
+
+        default:
+            messenger.sendJSON([
+                "requestId": requestId,
+                "ok": false,
+                "platform": "macos",
+                "error": "unknown_action"
+            ])
+        }
     }
+}
 
-    guard trusted else {
-        fputs("ERROR: Accessibility permission not granted. Enable in System Settings -> Privacy & Security -> Accessibility.\n", stderr)
-        return 2
-    }
+// MARK: - Daemon Mode (Owned by launchd, holds independent macOS Accessibility TCC permission)
 
-    guard let app = controller.findBrowserAppElement(),
-          let window = controller.findTargetWindow(app: app, hint: nil)
-    else {
-        fputs("ERROR: No running Google Chrome window found.\n", stderr)
+func runDaemon(socketPath: String) -> Int32 {
+    signal(SIGPIPE, SIG_IGN)
+
+    guard let serverFD = createDaemonServerSocket(path: socketPath) else {
+        fputs("ERROR: Failed to bind daemon socket at \(socketPath)\n", stderr)
         return 1
     }
 
-    let detected = controller.inspectSidePanel(in: window)
-    if arg == "--inspect" {
-        if let dict = encodeToDict(detected.saved),
-           let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted]),
+    let controller = ChromeController()
+    let acceptQueue = DispatchQueue(label: "com.autosidepanel.daemon.accept", attributes: .concurrent)
+
+    while true {
+        let clientFD = Darwin.accept(serverFD, nil, nil)
+        if clientFD < 0 {
+            if errno == EINTR { continue }
+            break
+        }
+
+        var noSigPipe: Int32 = 1
+        setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+
+        acceptQueue.async {
+            defer { Darwin.close(clientFD) }
+            let messenger = FramedMessenger(readFD: clientFD, writeFD: clientFD)
+            serveConnection(messenger: messenger, controller: controller)
+        }
+    }
+
+    Darwin.close(serverFD)
+    Darwin.unlink(socketPath)
+    return 0
+}
+
+// MARK: - Bridge Mode (Spawned by Chrome Native Messaging, never calls AX* APIs)
+
+func runNativeBridge(socketPath: String) -> Int32 {
+    signal(SIGPIPE, SIG_IGN)
+
+    guard let sockFD = connectToDaemonSocket(path: socketPath) else {
+        // Respond cleanly to the first Chrome request if daemon isn't running
+        let stdio = FramedMessenger(readFD: STDIN_FILENO, writeFD: STDOUT_FILENO)
+        if let data = stdio.readFrame(),
+           let msg = try? JSONDecoder().decode(IncomingMessage.self, from: data) {
+            stdio.sendJSON([
+                "requestId": msg.requestId ?? "",
+                "ok": false,
+                "platform": "macos",
+                "accessibilityGranted": false,
+                "error": "daemon_not_running"
+            ])
+        }
+        return 1
+    }
+
+    defer { Darwin.close(sockFD) }
+
+    let stdio = FramedMessenger(readFD: STDIN_FILENO, writeFD: STDOUT_FILENO)
+    let daemon = FramedMessenger(readFD: sockFD, writeFD: sockFD)
+
+    // Register parent browser PID so daemon targets the exact browser process
+    if let parentPid = findBrowserPidInParentChain() {
+        daemon.sendJSON([
+            "action": "_register_bridge",
+            "browserPid": Int(parentPid)
+        ])
+    }
+
+    let done = DispatchGroup()
+    done.enter()
+
+    // Daemon -> Chrome stdout
+    DispatchQueue.global(qos: .userInitiated).async {
+        defer { done.leave() }
+        while let frame = daemon.readFrame() {
+            if !stdio.sendFrame(frame) {
+                break
+            }
+        }
+    }
+
+    // Chrome stdin -> Daemon
+    while let frame = stdio.readFrame() {
+        if !daemon.sendFrame(frame) {
+            break
+        }
+    }
+
+    Darwin.shutdown(sockFD, SHUT_WR)
+    _ = done.wait(timeout: .now() + .seconds(2))
+    return 0
+}
+
+// MARK: - CLI Diagnostic / Control Commands
+
+func sendSingleCommandToDaemon(socketPath: String, payload: [String: Any]) -> [String: Any]? {
+    guard let sockFD = connectToDaemonSocket(path: socketPath, retries: 15, retryDelayMs: 120) else {
+        return nil
+    }
+    defer { Darwin.close(sockFD) }
+    let daemon = FramedMessenger(readFD: sockFD, writeFD: sockFD)
+    guard daemon.sendJSON(payload),
+          let reply = daemon.readFrame(),
+          let obj = try? JSONSerialization.jsonObject(with: reply) as? [String: Any]
+    else {
+        return nil
+    }
+    return obj
+}
+
+func runCLICommand(_ args: [String]) -> Int32 {
+    let cmd = args[0]
+    var customSocket = helperSocketPath()
+    if let idx = args.firstIndex(of: "--socket"), idx + 1 < args.count {
+        customSocket = args[idx + 1]
+    }
+
+    switch cmd {
+    case "--daemon":
+        return runDaemon(socketPath: customSocket)
+
+    case "--direct":
+        let stdio = FramedMessenger(readFD: STDIN_FILENO, writeFD: STDOUT_FILENO)
+        serveConnection(messenger: stdio, controller: ChromeController())
+        return 0
+
+    case "--request-permission":
+        if let res = sendSingleCommandToDaemon(socketPath: customSocket, payload: [
+            "requestId": "cli-req",
+            "action": "request_permission"
+        ]) {
+            let granted = (res["accessibilityGranted"] as? Bool) ?? false
+            print("accessibilityGranted=\(granted)")
+            return granted ? 0 : 2
+        }
+        fputs("ERROR: Daemon is not running at \(customSocket)\n", stderr)
+        return 1
+
+    case "--check-permission":
+        if let res = sendSingleCommandToDaemon(socketPath: customSocket, payload: [
+            "requestId": "cli-check",
+            "action": "ping"
+        ]) {
+            let granted = (res["accessibilityGranted"] as? Bool) ?? false
+            print("accessibilityGranted=\(granted)")
+            return granted ? 0 : 2
+        }
+        let trusted = AXIsProcessTrusted()
+        print("accessibilityGranted=\(trusted)")
+        return trusted ? 0 : 2
+
+    case "--inspect":
+        if let res = sendSingleCommandToDaemon(socketPath: customSocket, payload: [
+            "requestId": "cli-inspect",
+            "action": "ping"
+        ]),
+           let data = try? JSONSerialization.data(withJSONObject: res, options: [.prettyPrinted]),
            let json = String(data: data, encoding: .utf8) {
             print(json)
+            return 0
         }
-        return 0
-    }
+        fputs("ERROR: Daemon is not running at \(customSocket)\n", stderr)
+        return 1
 
-    if arg == "--close" {
-        let closed = controller.closeSidePanel(in: window, detected: detected)
-        print("wasOpen=\(detected.saved.isOpen) closed=\(closed)")
-        return 0
+    default:
+        return runNativeBridge(socketPath: customSocket)
     }
-
-    return 0
 }
 
 // MARK: - Main Entry
 
-let controller = ChromeController()
-
-if CommandLine.arguments.count > 1 {
-    let exitCode = runDiagnosticCommand(CommandLine.arguments[1], controller: controller)
-    exit(exitCode)
-}
-
-let messenger = NativeMessenger()
-let monitor = SessionMonitor()
-let decoder = JSONDecoder()
-
-while let data = messenger.readMessage() {
-    guard let msg = try? decoder.decode(IncomingMessage.self, from: data) else {
-        messenger.sendJSON([
-            "ok": false,
-            "platform": "macos",
-            "error": "invalid_json"
-        ])
-        continue
-    }
-
-    let requestId = msg.requestId ?? ""
-    let trusted = controller.checkAccessibility()
-
-    switch msg.action {
-    case "ping":
-        var panelDict: [String: Any] = ["isOpen": false]
-        if trusted,
-           let app = controller.findBrowserAppElement(),
-           let window = controller.findTargetWindow(app: app, hint: msg.window) {
-            let detected = controller.inspectSidePanel(in: window)
-            if let encoded = encodeToDict(detected.saved) {
-                panelDict = encoded
-            }
-        }
-        messenger.sendJSON([
-            "requestId": requestId,
-            "ok": true,
-            "platform": "macos",
-            "version": "1.0.0",
-            "accessibilityGranted": trusted,
-            "panel": panelDict
-        ])
-
-    case "enter_fullscreen":
-        guard trusted else {
-            messenger.sendJSON([
-                "requestId": requestId,
-                "ok": false,
-                "platform": "macos",
-                "accessibilityGranted": false,
-                "wasOpen": false,
-                "closed": false,
-                "error": "accessibility_not_granted"
-            ])
-            continue
-        }
-
-        guard let app = controller.findBrowserAppElement(),
-              let window = controller.findTargetWindow(app: app, hint: msg.window)
-        else {
-            messenger.sendJSON([
-                "requestId": requestId,
-                "ok": false,
-                "platform": "macos",
-                "accessibilityGranted": true,
-                "wasOpen": false,
-                "closed": false,
-                "error": "window_not_found"
-            ])
-            continue
-        }
-
-        let detected = controller.inspectSidePanel(in: window)
-        if !detected.saved.isOpen {
-            messenger.sendJSON([
-                "requestId": requestId,
-                "ok": true,
-                "platform": "macos",
-                "accessibilityGranted": true,
-                "wasOpen": false,
-                "closed": false
-            ])
-            continue
-        }
-
-        let closed = controller.closeSidePanel(in: window, detected: detected)
-        if closed, let sessionId = msg.sessionId, !sessionId.isEmpty {
-            monitor.start(
-                sessionId: sessionId,
-                windowHint: msg.window,
-                controller: controller,
-                messenger: messenger
-            )
-        }
-
-        var response: [String: Any] = [
-            "requestId": requestId,
-            "ok": true,
-            "platform": "macos",
-            "accessibilityGranted": true,
-            "wasOpen": true,
-            "closed": closed
-        ]
-        if let savedDict = encodeToDict(detected.saved) {
-            response["savedPanel"] = savedDict
-        }
-        messenger.sendJSON(response)
-
-    case "exit_fullscreen":
-        let sessionId = msg.sessionId ?? ""
-        let userToggled = !sessionId.isEmpty && monitor.didUserToggle(sessionId: sessionId)
-        if !sessionId.isEmpty {
-            monitor.stop(sessionId: sessionId)
-        }
-
-        if !trusted {
-            messenger.sendJSON([
-                "requestId": requestId,
-                "ok": false,
-                "platform": "macos",
-                "accessibilityGranted": false,
-                "reopened": false,
-                "reason": "accessibility_not_granted"
-            ])
-            continue
-        }
-
-        if userToggled {
-            messenger.sendJSON([
-                "requestId": requestId,
-                "ok": true,
-                "platform": "macos",
-                "accessibilityGranted": true,
-                "reopened": false,
-                "userToggledDuringFullscreen": true,
-                "reason": "user_toggled"
-            ])
-            continue
-        }
-
-        guard msg.shouldReopen == true else {
-            messenger.sendJSON([
-                "requestId": requestId,
-                "ok": true,
-                "platform": "macos",
-                "accessibilityGranted": true,
-                "reopened": false,
-                "reason": "skipped"
-            ])
-            continue
-        }
-
-        guard let app = controller.findBrowserAppElement() else {
-            messenger.sendJSON([
-                "requestId": requestId,
-                "ok": false,
-                "platform": "macos",
-                "accessibilityGranted": true,
-                "reopened": false,
-                "reason": "browser_not_found"
-            ])
-            continue
-        }
-
-        let result = controller.reopenSidePanel(app: app, hint: msg.window, savedPanel: msg.savedPanel)
-        messenger.sendJSON([
-            "requestId": requestId,
-            "ok": true,
-            "platform": "macos",
-            "accessibilityGranted": true,
-            "reopened": result.reopened,
-            "userToggledDuringFullscreen": false,
-            "reason": result.reason
-        ])
-
-    case "stop_monitor":
-        if let sessionId = msg.sessionId, !sessionId.isEmpty {
-            monitor.stop(sessionId: sessionId)
-        }
-        messenger.sendJSON([
-            "requestId": requestId,
-            "ok": true,
-            "platform": "macos",
-            "accessibilityGranted": trusted
-        ])
-
-    default:
-        messenger.sendJSON([
-            "requestId": requestId,
-            "ok": false,
-            "platform": "macos",
-            "error": "unknown_action"
-        ])
-    }
+let cliArgs = Array(CommandLine.arguments.dropFirst())
+if cliArgs.isEmpty {
+    exit(runNativeBridge(socketPath: helperSocketPath()))
+} else if cliArgs[0] == "--socket", cliArgs.count >= 2 {
+    exit(runNativeBridge(socketPath: cliArgs[1]))
+} else if cliArgs[0].hasPrefix("--") {
+    exit(runCLICommand(cliArgs))
+} else {
+    // Chrome on macOS passes the caller extension origin (chrome-extension://...) as argv[1]
+    exit(runNativeBridge(socketPath: helperSocketPath()))
 }

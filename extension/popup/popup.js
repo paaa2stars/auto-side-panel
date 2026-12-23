@@ -7,8 +7,8 @@ const statusDetail = document.getElementById('status-detail');
 const guideBox = document.getElementById('guide-box');
 const guideTitle = document.getElementById('guide-title');
 const guideBody = document.getElementById('guide-body');
-const btnDownload = document.getElementById('btn-download');
-const downloadFeedback = document.getElementById('download-feedback');
+const btnAction = document.getElementById('btn-action');
+const actionFeedback = document.getElementById('action-feedback');
 const panelState = document.getElementById('panel-state');
 const btnRefresh = document.getElementById('btn-refresh');
 
@@ -28,6 +28,7 @@ const INSTALLERS = {
 };
 
 let detectedOs = null;
+let currentActionMode = null; // 'download' | 'permission' | null
 
 async function getCurrentOs() {
   if (detectedOs) {
@@ -49,38 +50,40 @@ function setDotState(state) {
   }
 }
 
-function hideDownloadFeedback() {
-  downloadFeedback.textContent = '';
-  downloadFeedback.classList.add('hidden');
-  downloadFeedback.classList.remove('is-error');
+function hideActionFeedback() {
+  actionFeedback.textContent = '';
+  actionFeedback.classList.add('hidden');
+  actionFeedback.classList.remove('is-error');
 }
 
-function showDownloadFeedback(text, isError = false) {
-  downloadFeedback.textContent = text;
-  downloadFeedback.classList.toggle('is-error', isError);
-  downloadFeedback.classList.remove('hidden');
+function showActionFeedback(text, isError = false) {
+  actionFeedback.textContent = text;
+  actionFeedback.classList.toggle('is-error', isError);
+  actionFeedback.classList.remove('hidden');
 }
 
 function showGuide(title, body, options = {}) {
-  const { isError = false, installer = null } = options;
+  const { isError = false, actionLabel = null, actionMode = null } = options;
   guideTitle.textContent = title;
   guideBody.textContent = body;
   guideBox.classList.toggle('is-error', isError);
   guideBox.classList.remove('hidden');
+  currentActionMode = actionMode;
 
-  if (installer) {
-    btnDownload.textContent = installer.buttonLabel;
-    btnDownload.classList.remove('hidden');
+  if (actionLabel && actionMode) {
+    btnAction.textContent = actionLabel;
+    btnAction.classList.remove('hidden');
   } else {
-    btnDownload.classList.add('hidden');
-    hideDownloadFeedback();
+    btnAction.classList.add('hidden');
+    hideActionFeedback();
   }
 }
 
 function hideGuide() {
   guideBox.classList.add('hidden');
-  btnDownload.classList.add('hidden');
-  hideDownloadFeedback();
+  btnAction.classList.add('hidden');
+  currentActionMode = null;
+  hideActionFeedback();
 }
 
 async function renderStatus(status) {
@@ -96,7 +99,10 @@ async function renderStatus(status) {
     panelState.textContent = '侧边栏：未连接';
 
     if (installer) {
-      showGuide('安装本地助手', installer.guideBody, { installer });
+      showGuide('安装本地助手', installer.guideBody, {
+        actionLabel: installer.buttonLabel,
+        actionMode: 'download'
+      });
     } else {
       showGuide('暂不支持当前系统', '当前仅提供 macOS 与 Windows 本地助手。');
     }
@@ -105,13 +111,17 @@ async function renderStatus(status) {
 
   if (!status.accessibilityGranted) {
     setDotState('error');
-    statusTitle.textContent = '缺少辅助功能权限';
-    statusDetail.textContent = '本地助手已连接，但尚未获得操作浏览器界面的权限。';
+    statusTitle.textContent = '需要开启辅助功能权限';
+    statusDetail.textContent = '本地助手已连接，需单独授权 Auto Side Panel Helper（无需授权 Chrome）。';
     panelState.textContent = '侧边栏：无权限';
     showGuide(
-      '开启权限步骤（macOS）',
-      '打开「系统设置 → 隐私与安全性 → 辅助功能」，勾选 Google Chrome，然后点击「重新检测」。',
-      { isError: true }
+      '授权步骤（macOS）',
+      '点击下方按钮后，在系统弹出的「辅助功能」列表中开启 Auto Side Panel Helper，再点击「重新检测」。',
+      {
+        isError: true,
+        actionLabel: '请求辅助功能权限',
+        actionMode: 'permission'
+      }
     );
     return;
   }
@@ -144,8 +154,8 @@ async function triggerInstallerDownload() {
     return;
   }
 
-  btnDownload.disabled = true;
-  hideDownloadFeedback();
+  btnAction.disabled = true;
+  hideActionFeedback();
 
   try {
     const url = chrome.runtime.getURL(installer.assetPath);
@@ -166,11 +176,29 @@ async function triggerInstallerDownload() {
       link.remove();
     }
 
-    showDownloadFeedback('已开始下载，请打开下载的文件完成安装。');
+    showActionFeedback('已开始下载，请打开下载的文件完成安装。');
   } catch (err) {
-    showDownloadFeedback(`下载失败：${err.message || '请重试'}`, true);
+    showActionFeedback(`下载失败：${err.message || '请重试'}`, true);
   } finally {
-    btnDownload.disabled = false;
+    btnAction.disabled = false;
+  }
+}
+
+async function triggerPermissionRequest() {
+  btnAction.disabled = true;
+  hideActionFeedback();
+
+  try {
+    const res = await chrome.runtime.sendMessage({ type: 'POPUP_REQUEST_PERMISSION' });
+    if (res && res.accessibilityGranted) {
+      await refreshStatus();
+      return;
+    }
+    showActionFeedback('已发送系统授权请求，请在「辅助功能」列表中开启 Auto Side Panel Helper，再点击「重新检测」。');
+  } catch (err) {
+    showActionFeedback(`请求失败：${err.message || '请重试'}`, true);
+  } finally {
+    btnAction.disabled = false;
   }
 }
 
@@ -207,8 +235,12 @@ toggleEnabled.addEventListener('change', async () => {
   }
 });
 
-btnDownload.addEventListener('click', () => {
-  void triggerInstallerDownload();
+btnAction.addEventListener('click', () => {
+  if (currentActionMode === 'download') {
+    void triggerInstallerDownload();
+  } else if (currentActionMode === 'permission') {
+    void triggerPermissionRequest();
+  }
 });
 
 btnRefresh.addEventListener('click', () => {

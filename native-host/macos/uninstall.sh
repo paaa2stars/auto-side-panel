@@ -2,7 +2,17 @@
 set -euo pipefail
 
 HOST_NAME="com.autosidepanel.host"
+AGENT_LABEL="com.autosidepanel.helper"
 INSTALL_DIR="${HOME}/Library/Application Support/AutoSidePanel"
+PLIST_PATH="${HOME}/Library/LaunchAgents/${AGENT_LABEL}.plist"
+UID_NUM="$(id -u)"
+
+launchctl bootout "gui/${UID_NUM}/${AGENT_LABEL}" >/dev/null 2>&1 || true
+
+if [ -f "${PLIST_PATH}" ]; then
+  rm -f "${PLIST_PATH}"
+  echo "已移除后台服务配置：${PLIST_PATH}"
+fi
 
 MANIFEST_DIRS=(
   "${HOME}/Library/Application Support/Google/Chrome/NativeMessagingHosts"

@@ -1079,7 +1079,7 @@ namespace AutoSidePanelHost
         {
             var controller = new ChromeController();
 
-            if (args.Length > 0)
+            if (args.Length > 0 && args[0].StartsWith("--"))
             {
                 return RunDiagnostic(args[0], controller);
             }
@@ -1212,6 +1212,18 @@ namespace AutoSidePanelHost
                             reopened = res.Item1,
                             userToggledDuringFullscreen = false,
                             reason = res.Item2
+                        });
+                        break;
+                    }
+
+                    case "request_permission":
+                    {
+                        messenger.SendObject(new
+                        {
+                            requestId = reqId,
+                            ok = true,
+                            platform = "windows",
+                            accessibilityGranted = true
                         });
                         break;
                     }
