@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  macos-build:
+    name: Build macOS (universal2)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check shell scripts
+        run: bash -n macos/*.sh
+
+      - name: Compile arm64 and x86_64 binaries
+        run: |
+          mkdir -p macos/build
+          swiftc -O -target arm64-apple-macos14.0 \
+            -framework Cocoa -framework ApplicationServices -framework ServiceManagement \
+            macos/main.swift -o macos/build/app-arm64
+          swiftc -O -target x86_64-apple-macos14.0 \
+            -framework Cocoa -framework ApplicationServices -framework ServiceManagement \
+            macos/main.swift -o macos/build/app-x86_64
+          lipo -create macos/build/app-arm64 macos/build/app-x86_64 -output macos/build/AutoSidePanel
+          lipo -info macos/build/AutoSidePanel
+
+  windows-build:
+    name: Build Windows (.NET Framework 4.x)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check PowerShell scripts syntax
+        shell: pwsh
+        run: |
+          foreach ($file in @("windows/install.ps1", "windows/uninstall.ps1")) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.Message }
+              exit 1
+            }
+          }
+
+      - name: Compile AutoSidePanel.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path windows/bin | Out-Null
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          $wpf = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF"
+          & $csc `
+            /nologo `
+            /optimize+ `
+            /target:winexe `
+            /out:windows/bin/AutoSidePanel.exe `
+            /r:System.Windows.Forms.dll `
+            /r:System.Drawing.dll `
+            /r:System.Web.Extensions.dll `
+            /r:"$wpf\UIAutomationClient.dll" `
+            /r:"$wpf\UIAutomationTypes.dll" `
+            /r:"$wpf\WindowsBase.dll" `
+            windows/AutoSidePanel.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item windows/bin/AutoSidePanel.exe

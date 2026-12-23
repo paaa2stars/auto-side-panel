@@ -8,13 +8,15 @@ APP_DIR="${BUILD_DIR}/${APP_NAME}"
 DMG_STAGING="${BUILD_DIR}/dmg-root"
 OUT_DMG="${SCRIPT_DIR}/build/AutoSidePanel-macOS.dmg"
 
-LOCAL_MODE=0
+APP_VERSION="${APP_VERSION:-2.0.0}"
+SIGN_MODE="release"
 for arg in "$@"; do
   case "$arg" in
-    --local|--unsigned) LOCAL_MODE=1 ;;
+    --local) SIGN_MODE="local" ;;
+    --adhoc|--unsigned) SIGN_MODE="adhoc" ;;
     *)
       echo "未知参数：$arg" >&2
-      echo "用法：$0 [--local]" >&2
+      echo "用法：$0 [--local | --adhoc]" >&2
       exit 1
       ;;
   esac
@@ -129,7 +131,7 @@ for (sz, name) in specs {
 SWIFT_EOF
 iconutil -c icns "${ICONSET_DIR}" -o "${APP_DIR}/Contents/Resources/AppIcon.icns"
 
-cat > "${APP_DIR}/Contents/Info.plist" <<'EOF'
+cat > "${APP_DIR}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -151,9 +153,9 @@ cat > "${APP_DIR}/Contents/Info.plist" <<'EOF'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>2.0.0</string>
+  <string>${APP_VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>4</string>
+  <string>${APP_VERSION}</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>NSHighResolutionCapable</key>
@@ -162,7 +164,7 @@ cat > "${APP_DIR}/Contents/Info.plist" <<'EOF'
 </plist>
 EOF
 
-if [ "${LOCAL_MODE}" -eq 0 ]; then
+if [ "${SIGN_MODE}" = "release" ]; then
   SIGN_IDENTITY="${SIGN_IDENTITY:-}"
   if [ -z "${SIGN_IDENTITY}" ]; then
     SIGN_IDENTITY="$(security find-identity -v -p codesigning | grep "Developer ID Application:" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
@@ -176,7 +178,7 @@ if [ "${LOCAL_MODE}" -eq 0 ]; then
   codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/MacOS/AutoSidePanel"
   codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}"
   codesign --verify --deep --strict --verbose=2 "${APP_DIR}"
-else
+elif [ "${SIGN_MODE}" = "local" ]; then
   LOCAL_IDENTITY="${SIGN_IDENTITY:-}"
   if [ -z "${LOCAL_IDENTITY}" ]; then
     LOCAL_IDENTITY="$(security find-identity -v -p codesigning | grep "Apple Development:" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
@@ -189,6 +191,9 @@ else
     echo "[3/6] 本地测试模式，使用 ad-hoc 签名"
     codesign --force --deep --sign - "${APP_DIR}"
   fi
+else
+  echo "[3/6] 开源分发模式，使用 ad-hoc 签名"
+  codesign --force --deep --sign - "${APP_DIR}"
 fi
 
 echo "[4/6] 打包 DMG（生成 HiDPI 拖拽引导背景与精确窗口布局）..."
@@ -267,7 +272,7 @@ func renderBackground(scale: CGFloat, outPath: String) {
         .foregroundColor: NSColor(calibratedRed: 0.11, green: 0.14, blue: 0.21, alpha: 1.0),
         .paragraphStyle: titleStyle
     ]
-    NSAttributedString(string: "将 Auto Side Panel 拖到右侧「应用程序」完成安装", attributes: titleAttrs)
+    NSAttributedString(string: "Drag Auto Side Panel into Applications", attributes: titleAttrs)
         .draw(in: NSRect(x: 24, y: height - 52, width: width - 48, height: 26))
 
     let hintAttrs: [NSAttributedString.Key: Any] = [
@@ -275,7 +280,7 @@ func renderBackground(scale: CGFloat, outPath: String) {
         .foregroundColor: NSColor(calibratedRed: 0.40, green: 0.45, blue: 0.54, alpha: 1.0),
         .paragraphStyle: titleStyle
     ]
-    NSAttributedString(string: "安装后请打开「应用程序」中的 Auto Side Panel 完成权限设置", attributes: hintAttrs)
+    NSAttributedString(string: "将 Auto Side Panel 拖到右侧「应用程序」完成安装", attributes: hintAttrs)
         .draw(in: NSRect(x: 24, y: 26, width: width - 48, height: 22))
 
     NSGraphicsContext.restoreGraphicsState()
@@ -323,7 +328,7 @@ else
   hdiutil create -volname "Auto Side Panel" -srcfolder "${DMG_STAGING}" -ov -format UDZO "${OUT_DMG}" >/dev/null
 fi
 
-if [ "${LOCAL_MODE}" -eq 0 ]; then
+if [ "${SIGN_MODE}" = "release" ]; then
   echo "[5/6] 签名并公证 DMG..."
   codesign --force --timestamp --sign "${SIGN_IDENTITY}" "${OUT_DMG}"
 
@@ -333,7 +338,7 @@ if [ "${LOCAL_MODE}" -eq 0 ]; then
   xcrun stapler validate "${OUT_DMG}"
   spctl -a -t open --context context:primary-signature -v "${OUT_DMG}"
 else
-  echo "[5/6] 跳过公证（--local 本地测试模式）"
+  echo "[5/6] 跳过公证（${SIGN_MODE} 模式）"
 fi
 
 echo "[6/6] 打包完成：${OUT_DMG}"

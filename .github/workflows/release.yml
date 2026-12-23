@@ -1,0 +1,135 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS DMG (universal2, ad-hoc)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dmgbuild
+        run: |
+          python3 -m venv /tmp/dmgvenv
+          /tmp/dmgvenv/bin/pip install --quiet dmgbuild
+          echo "/tmp/dmgvenv/bin" >> "$GITHUB_PATH"
+
+      - name: Package macOS DMG
+        env:
+          RAW_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          APP_VERSION="${RAW_TAG#v}"
+          chmod +x macos/*.sh
+          APP_VERSION="${APP_VERSION}" ./macos/package-dmg.sh --adhoc
+          mkdir -p dist
+          cp macos/build/AutoSidePanel-macOS.dmg dist/AutoSidePanel-macOS-universal.dmg
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist/AutoSidePanel-macOS-universal.dmg
+
+  build-windows:
+    name: Build Windows EXE
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compile AutoSidePanel-Windows.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          $wpf = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF"
+          & $csc `
+            /nologo `
+            /optimize+ `
+            /target:winexe `
+            /out:dist\AutoSidePanel-Windows.exe `
+            /r:System.Windows.Forms.dll `
+            /r:System.Drawing.dll `
+            /r:System.Web.Extensions.dll `
+            /r:"$wpf\UIAutomationClient.dll" `
+            /r:"$wpf\UIAutomationTypes.dll" `
+            /r:"$wpf\WindowsBase.dll" `
+            windows/AutoSidePanel.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: dist/AutoSidePanel-Windows.exe
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum AutoSidePanel-macOS-universal.dmg AutoSidePanel-Windows.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          cat > /tmp/release-notes.md <<'EOF'
+          ## Downloads / 下载
+
+          - **macOS (macOS 14.0+, Apple Silicon & Intel)**: `AutoSidePanel-macOS-universal.dmg`
+          - **Windows (Windows 10/11)**: `AutoSidePanel-Windows.exe`
+          - **Checksums / 校验和**: `SHA256SUMS.txt`
+
+          ### First-Launch Notes / 首次运行说明
+
+          - **macOS**: This release is ad-hoc signed by GitHub Actions (not notarized). After dragging the app to `Applications`, run once in Terminal if Gatekeeper warns:
+            ```bash
+            xattr -cr "/Applications/Auto Side Panel.app"
+            ```
+          - **Windows**: This release is unsigned. If SmartScreen prompts, click **More info → Run anyway** (更多信息 → 仍要运行).
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              release-assets/AutoSidePanel-macOS-universal.dmg \
+              release-assets/AutoSidePanel-Windows.exe \
+              release-assets/SHA256SUMS.txt \
+              --clobber
+          else
+            gh release create "$TAG" \
+              release-assets/AutoSidePanel-macOS-universal.dmg \
+              release-assets/AutoSidePanel-Windows.exe \
+              release-assets/SHA256SUMS.txt \
+              --title "Auto Side Panel ${TAG}" \
+              --notes-file /tmp/release-notes.md \
+              --generate-notes
+          fi

@@ -1,70 +1,116 @@
 # Auto Side Panel
 
-纯本地桌面工具（无需安装任何 Chrome 插件）：当浏览器侧边栏处于打开状态时，进入网页全屏（如视频全屏）会自动收起侧边栏，退出全屏后自动恢复原来的侧边栏；如果你在全屏期间手动开关过侧边栏，则尊重你的操作，退出全屏后不再自动改动。
+English | [简体中文](./README.zh-CN.md)
 
-## 特性
+[![CI](https://github.com/paaa2stars/auto-side-panel/actions/workflows/ci.yml/badge.svg)](https://github.com/paaa2stars/auto-side-panel/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/paaa2stars/auto-side-panel)](https://github.com/paaa2stars/auto-side-panel/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-- **零插件、纯本地**：直接通过系统原生无障碍 API 监听和控制浏览器，无需 Chrome 扩展与 Native Messaging 桥接。
-- **支持任意侧边栏**：兼容 Chrome 内置侧边栏（书签、阅读清单、Gemini 等）以及第三方扩展侧边栏；支持 Google Chrome、Microsoft Edge、Brave。
-- **优先无感切换**：支持为常用侧边栏直接录制切换快捷键（本地窗口直接按下组合键，不会被 Chrome 截获），响应最快且无菜单闪烁。
-- **区分普通窗口全屏**：在 macOS 上自动区分「网页内容全屏」与普通绿色按钮「窗口全屏」，不会误伤日常全屏办公窗口。
+A lightweight, pure-native desktop utility for **macOS** and **Windows** (no Chrome extension required). When your browser's side panel is open, entering web fullscreen (such as a fullscreen video) automatically hides the side panel, and exiting fullscreen automatically restores the exact same side panel — unless you manually toggled the side panel during fullscreen.
 
-## 安装与使用
+## Features
 
-### macOS（菜单栏应用）
+- **Zero browser extensions, 100% local**: Uses native OS accessibility APIs (`AXUIElement` on macOS, UI Automation on Windows) with zero third-party dependencies and zero network traffic.
+- **Works with any side panel**: Compatible with Chrome built-in side panels (Bookmarks, Reading List, Reading Mode, History, Gemini, etc.) and third-party extension side panels. Supports **Google Chrome**, **Microsoft Edge**, and **Brave**.
+- **Silent shortcut-first toggling**: Record toggle shortcuts directly inside the native settings window (never intercepted by Chrome) for instant, flicker-free hiding and restoring.
+- **Respects your manual actions**: If you manually reopen or close the side panel while in fullscreen, Auto Side Panel backs off and leaves your choice untouched on exit.
+- **Smart fullscreen detection**: On macOS, distinguishes HTML5 web content fullscreen from standard green-button window fullscreen so normal full-screen workspaces are never disturbed.
+
+## Installation
+
+### Option 1: Download Prebuilt Binary (Recommended)
+
+Download the latest build from [GitHub Releases](https://github.com/paaa2stars/auto-side-panel/releases) (automatically built by GitHub Actions with `SHA256SUMS.txt` verification):
+
+#### macOS (`AutoSidePanel-macOS-universal.dmg`, macOS 14.0+, Apple Silicon & Intel)
+
+1. Open the `.dmg` and drag **Auto Side Panel.app** into **Applications**.
+2. Because public releases are ad-hoc signed by GitHub Actions (not notarized with a personal Apple Developer ID), macOS Gatekeeper may warn on first launch. Run once in Terminal to clear the quarantine attribute:
+   ```bash
+   xattr -cr "/Applications/Auto Side Panel.app"
+   ```
+3. Launch **Auto Side Panel** and grant Accessibility permission:
+   - Click **Go to System Settings** (`前往系统设置`) to open **Privacy & Security → Accessibility**.
+   - Click `+` and add **Auto Side Panel.app** (on macOS 27.3+, click **Choose App** and select **Google Chrome**).
+
+#### Windows (`AutoSidePanel-Windows.exe`, Windows 10/11)
+
+1. Download `AutoSidePanel-Windows.exe` to any folder and double-click to run (it lives in the system tray).
+2. Because public releases are unsigned, Windows SmartScreen may prompt on first run — click **More info → Run anyway**.
+3. Optionally enable **Launch at startup** in the settings window.
+
+---
+
+### Option 2: Build & Install from Source
+
+Building locally avoids any Gatekeeper / SmartScreen prompts.
+
+#### macOS (requires Xcode Command Line Tools)
 
 ```bash
 chmod +x macos/*.sh
 ./macos/install.sh
 ```
 
-脚本会编译并安装 `~/Applications/Auto Side Panel.app` 并自动启动。
+Installs to `~/Applications/Auto Side Panel.app` and launches it automatically.
 
-1. 首次启动后，点击窗口中的「前往系统设置」打开「隐私与安全性 → 辅助功能」。
-2. 点击左下角 `+` 添加 `Auto Side Panel.app`（macOS 27.3+ 在弹窗中点击「选取 App」并勾选 **Google Chrome**）。
-3. 可在窗口内为常用侧边栏配置快捷键（点「读取当前侧边栏」可直接填入名称，再点击快捷键输入框按下组合键保存）。
-
-如需在本地打包拖拽安装器 `.dmg`（输出至 `macos/build/AutoSidePanel-macOS.dmg`）：
-- 本地自用（使用本机开发证书）：`./macos/package-dmg.sh --local`
-- 分发签名（使用 Developer ID Application 证书并公证）：`./macos/package-dmg.sh`
-
-卸载：
+Uninstall:
 
 ```bash
 ./macos/uninstall.sh
 ```
 
-### Windows（系统托盘应用）
+> Optional local DMG packaging (outputs to `macos/build/AutoSidePanel-macOS.dmg`):
+> - Ad-hoc DMG: `./macos/package-dmg.sh --adhoc`
+> - Signed with your local dev cert: `./macos/package-dmg.sh --local`
+> - Signed with Developer ID + notarized: `./macos/package-dmg.sh`
 
-在 PowerShell 中运行（使用系统自带 `.NET Framework 4.x` 编译，零第三方依赖）：
+#### Windows (PowerShell, uses built-in `.NET Framework 4.x`, zero external dependencies)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\windows\install.ps1
 ```
 
-安装完成后会自动启动并常驻右下角系统托盘，双击托盘图标可打开设置窗口。
+Compiles to `%LOCALAPPDATA%\AutoSidePanel\AutoSidePanel.exe`, adds a Start Menu shortcut, and starts the tray app.
 
-卸载：
+Uninstall:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\windows\uninstall.ps1
 ```
 
-## 行为与切换优先级
+## Behavior & Restore Priority
 
-| 进入全屏前侧边栏状态 | 全屏期间用户是否手动开关 | 退出全屏后的行为 |
+| Side panel before fullscreen | User manually toggled during fullscreen? | Behavior on exiting fullscreen |
 | --- | --- | --- |
-| 打开 | 否 | 自动恢复原来打开的侧边栏 |
-| 打开 | 是（打开后保持或又关掉） | 不干预，保持你的选择 |
-| 关闭 | 否 / 是 | 不干预 |
+| Open | No | Automatically restores the previous side panel |
+| Open | Yes | Respects your action; makes no changes |
+| Closed | No / Yes | Makes no changes |
 
-切换策略按 **从无感到有感** 的优先级依次尝试：
-1. **已配置快捷键（无感，最推荐）**：直接向浏览器发送快捷键，速度最快且无界面闪烁。
-2. **已固定到工具栏的按钮（无感）**：直接触发工具栏对应图标，不弹下拉菜单。
-3. **浏览器内置菜单**（macOS）：书签、阅读清单、阅读模式、历史记录等通过菜单栏直接切换。
-4. **扩展程序菜单（有感兜底）**：短暂展开右上角「扩展程序」菜单，滚动查找并触发对应扩展。如果目标扩展藏在列表较深位置或不支持点击菜单直接开关侧边栏，建议在设置中配置快捷键或将其固定到工具栏。
+When hiding/restoring a side panel, Auto Side Panel tries methods from **silent** to **visible fallback**:
 
-## 诊断排查
+1. **Configured shortcut (silent, recommended)**: Sends the shortcut directly to the browser — fastest and completely flicker-free. Click **Read current side panel** in Settings, press your shortcut combo directly, and save.
+2. **Pinned toolbar button (silent)**: Triggers the extension's pinned toolbar button without opening any popup menu.
+3. **Browser menu bar** (macOS): Restores built-in panels (Bookmarks, Reading List, Reading Mode, History) directly via menu actions.
+4. **Extensions menu (visible fallback)**: Briefly opens the toolbar Extensions menu, scrolls to the target item, and activates it. If an extension is buried deep in the list or doesn't toggle its side panel via the menu, configure a shortcut or pin it to the toolbar.
 
-- **macOS**：运行 `~/Applications/Auto\ Side\ Panel.app/Contents/MacOS/AutoSidePanel --inspect` 查看权限状态与当前检测到的浏览器窗口、全屏及侧边栏信息。
-- **Windows**：运行 `"$env:LOCALAPPDATA\AutoSidePanel\AutoSidePanel.exe" --inspect` 查看当前检测到的浏览器窗口、全屏及侧边栏信息。
+## Troubleshooting
+
+Run `--inspect` to print live accessibility status, fullscreen detection geometry, and detected side panel info:
+
+- **macOS**:
+  ```bash
+  open -n -W -o /tmp/asp-inspect.json "/Applications/Auto Side Panel.app" --args --inspect && cat /tmp/asp-inspect.json
+  ```
+- **Windows**:
+  ```powershell
+  & "$env:LOCALAPPDATA\AutoSidePanel\AutoSidePanel.exe" --inspect
+  ```
+
+## Contributing
+
+Issues and pull requests are welcome! See [CONTRIBUTING.md](./CONTRIBUTING.md) for local development notes.
+
+## License
+
+[MIT](./LICENSE) © 2026 paaa2stars
