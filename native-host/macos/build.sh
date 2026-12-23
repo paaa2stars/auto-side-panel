@@ -3,14 +3,17 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 OUT_DIR="${SCRIPT_DIR}/build"
-BIN_PATH="${OUT_DIR}/auto-side-panel-host"
 
 mkdir -p "${OUT_DIR}"
 
-echo "正在编译 macOS 本地助手..."
-swiftc -O -framework Cocoa -framework ApplicationServices \
+echo "正在编译 Auto Side Panel (macOS)..."
+swiftc -O -framework Cocoa -framework ApplicationServices -framework ServiceManagement \
   "${SCRIPT_DIR}/main.swift" \
-  -o "${BIN_PATH}"
+  -o "${OUT_DIR}/AutoSidePanel"
 
-chmod +x "${BIN_PATH}"
-echo "编译完成：${BIN_PATH}"
+swiftc -O -framework Cocoa \
+  "${SCRIPT_DIR}/BridgeMain.swift" \
+  -o "${OUT_DIR}/native-bridge"
+
+chmod +x "${OUT_DIR}/AutoSidePanel" "${OUT_DIR}/native-bridge"
+echo "编译完成：${OUT_DIR}/AutoSidePanel 与 ${OUT_DIR}/native-bridge"

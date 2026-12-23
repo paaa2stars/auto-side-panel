@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MAC_SWIFT = ROOT / "native-host" / "macos" / "main.swift"
+MAC_BRIDGE_SWIFT = ROOT / "native-host" / "macos" / "BridgeMain.swift"
 WIN_CS = ROOT / "native-host" / "windows" / "AutoSidePanelHost.cs"
 OUT_DIR = ROOT / "extension" / "installers"
 
@@ -28,20 +29,19 @@ def wrap_b64(data: bytes) -> str:
 
 def build_macos_installer_zip() -> Path:
     swift_b64 = wrap_b64(MAC_SWIFT.read_bytes())
+    bridge_b64 = wrap_b64(MAC_BRIDGE_SWIFT.read_bytes())
 
     command_script = f"""#!/usr/bin/env bash
 set -euo pipefail
 
 HOST_NAME="{HOST_NAME}"
-AGENT_LABEL="com.autosidepanel.helper"
+LEGACY_AGENT="com.autosidepanel.helper"
 DEFAULT_EXT_ID="{DEFAULT_EXT_ID}"
 EXT_ID="${{1:-$DEFAULT_EXT_ID}}"
-INSTALL_DIR="${{HOME}}/Library/Application Support/AutoSidePanel"
-HELPER_APP="${{INSTALL_DIR}}/Auto Side Panel Helper.app"
-BIN_PATH="${{HELPER_APP}}/Contents/MacOS/auto-side-panel-host"
-LAUNCH_AGENTS_DIR="${{HOME}}/Library/LaunchAgents"
-PLIST_PATH="${{LAUNCH_AGENTS_DIR}}/${{AGENT_LABEL}}.plist"
-UID_NUM="$(id -u)"
+APPS_DIR="${{HOME}}/Applications"
+APP_BUNDLE="${{APPS_DIR}}/Auto Side Panel.app"
+MAIN_BIN="${{APP_BUNDLE}}/Contents/MacOS/AutoSidePanel"
+BRIDGE_BIN="${{APP_BUNDLE}}/Contents/MacOS/native-bridge"
 
 echo "=== Auto Side Panel macOS 本地助手安装程序 ==="
 echo ""
@@ -61,17 +61,28 @@ base64 -D <<'__SWIFT_B64_EOF__' > "${{TMP_DIR}}/main.swift"
 {swift_b64}
 __SWIFT_B64_EOF__
 
-launchctl bootout "gui/${{UID_NUM}}/${{AGENT_LABEL}}" >/dev/null 2>&1 || true
+base64 -D <<'__BRIDGE_B64_EOF__' > "${{TMP_DIR}}/BridgeMain.swift"
+{bridge_b64}
+__BRIDGE_B64_EOF__
 
-rm -rf "${{HELPER_APP}}"
-mkdir -p "${{HELPER_APP}}/Contents/MacOS" "${{HELPER_APP}}/Contents/Resources"
-echo "正在编译独立本地助手..."
-swiftc -O -framework Cocoa -framework ApplicationServices \\
+launchctl bootout "gui/$(id -u)/${{LEGACY_AGENT}}" >/dev/null 2>&1 || true
+rm -f "${{HOME}}/Library/LaunchAgents/${{LEGACY_AGENT}}.plist"
+pkill -x "AutoSidePanel" >/dev/null 2>&1 || true
+
+mkdir -p "${{APPS_DIR}}"
+rm -rf "${{APP_BUNDLE}}"
+mkdir -p "${{APP_BUNDLE}}/Contents/MacOS" "${{APP_BUNDLE}}/Contents/Resources"
+
+echo "正在编译 Auto Side Panel.app..."
+swiftc -O -framework Cocoa -framework ApplicationServices -framework ServiceManagement \\
   "${{TMP_DIR}}/main.swift" \\
-  -o "${{BIN_PATH}}"
-chmod +x "${{BIN_PATH}}"
+  -o "${{MAIN_BIN}}"
+swiftc -O -framework Cocoa \\
+  "${{TMP_DIR}}/BridgeMain.swift" \\
+  -o "${{BRIDGE_BIN}}"
+chmod +x "${{MAIN_BIN}}" "${{BRIDGE_BIN}}"
 
-cat > "${{HELPER_APP}}/Contents/Info.plist" <<'PLIST_APP_EOF'
+cat > "${{APP_BUNDLE}}/Contents/Info.plist" <<'PLIST_APP_EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -79,56 +90,30 @@ cat > "${{HELPER_APP}}/Contents/Info.plist" <<'PLIST_APP_EOF'
   <key>CFBundleDevelopmentRegion</key>
   <string>zh_CN</string>
   <key>CFBundleDisplayName</key>
-  <string>Auto Side Panel Helper</string>
+  <string>Auto Side Panel</string>
   <key>CFBundleExecutable</key>
-  <string>auto-side-panel-host</string>
+  <string>AutoSidePanel</string>
   <key>CFBundleIdentifier</key>
-  <string>com.autosidepanel.helper</string>
+  <string>com.autosidepanel.app</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>Auto Side Panel Helper</string>
+  <string>Auto Side Panel</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.1.0</string>
+  <string>1.2.0</string>
   <key>CFBundleVersion</key>
-  <string>2</string>
+  <string>3</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
-  <key>LSUIElement</key>
+  <key>NSHighResolutionCapable</key>
   <true/>
 </dict>
 </plist>
 PLIST_APP_EOF
 
-codesign --force --deep --sign - "${{HELPER_APP}}" >/dev/null 2>&1 || true
-
-mkdir -p "${{LAUNCH_AGENTS_DIR}}"
-cat > "${{PLIST_PATH}}" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>${{AGENT_LABEL}}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${{BIN_PATH}}</string>
-    <string>--daemon</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>ProcessType</key>
-  <string>Interactive</string>
-</dict>
-</plist>
-EOF
-
-launchctl bootstrap "gui/${{UID_NUM}}" "${{PLIST_PATH}}"
-launchctl kickstart -k "gui/${{UID_NUM}}/${{AGENT_LABEL}}" >/dev/null 2>&1 || true
+codesign --force --deep --sign - "${{APP_BUNDLE}}" >/dev/null 2>&1 || true
 
 write_manifest() {{
   local target_dir="$1"
@@ -137,7 +122,7 @@ write_manifest() {{
 {{
   "name": "${{HOST_NAME}}",
   "description": "Auto Side Panel macOS native messaging bridge",
-  "path": "${{BIN_PATH}}",
+  "path": "${{BRIDGE_BIN}}",
   "type": "stdio",
   "allowed_origins": [
     "chrome-extension://${{EXT_ID}}/"
@@ -160,12 +145,11 @@ do
   fi
 done
 
-sleep 0.3
-"${{BIN_PATH}}" --request-permission >/dev/null 2>&1 || true
+open "${{APP_BUNDLE}}"
 
 echo ""
-echo "本地助手安装完成！（独立后台服务，无需给 Chrome 授权）"
-echo "请在系统弹出的「辅助功能」列表中开启 Auto Side Panel Helper，然后回到 Chrome 插件点击「重新检测」。"
+echo "已安装到：${{APP_BUNDLE}}"
+echo "请在打开的 Auto Side Panel 窗口中完成辅助功能授权，然后回到 Chrome 插件点击「重新检测」。"
 echo ""
 
 read -r -p "按回车键关闭窗口..."

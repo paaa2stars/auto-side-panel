@@ -112,11 +112,11 @@ async function renderStatus(status) {
   if (!status.accessibilityGranted) {
     setDotState('error');
     statusTitle.textContent = '需要开启辅助功能权限';
-    statusDetail.textContent = '本地助手已连接，需单独授权 Auto Side Panel Helper（无需授权 Chrome）。';
+    statusDetail.textContent = '本地助手已连接，需要辅助功能权限才能控制侧边栏。';
     panelState.textContent = '侧边栏：无权限';
     showGuide(
-      '授权步骤（macOS）',
-      '点击下方按钮后，在系统弹出的「辅助功能」列表中开启 Auto Side Panel Helper，再点击「重新检测」。',
+      '开启辅助功能权限',
+      '点击下方按钮，按系统提示允许 Auto Side Panel，完成后点击「重新检测」。',
       {
         isError: true,
         actionLabel: '请求辅助功能权限',
@@ -194,7 +194,7 @@ async function triggerPermissionRequest() {
       await refreshStatus();
       return;
     }
-    showActionFeedback('已发送系统授权请求，请在「辅助功能」列表中开启 Auto Side Panel Helper，再点击「重新检测」。');
+    showActionFeedback('已发送授权请求，请按系统提示允许后点击「重新检测」。');
   } catch (err) {
     showActionFeedback(`请求失败：${err.message || '请重试'}`, true);
   } finally {

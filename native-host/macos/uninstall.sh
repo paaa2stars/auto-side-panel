@@ -2,17 +2,13 @@
 set -euo pipefail
 
 HOST_NAME="com.autosidepanel.host"
-AGENT_LABEL="com.autosidepanel.helper"
-INSTALL_DIR="${HOME}/Library/Application Support/AutoSidePanel"
-PLIST_PATH="${HOME}/Library/LaunchAgents/${AGENT_LABEL}.plist"
-UID_NUM="$(id -u)"
+LEGACY_AGENT="com.autosidepanel.helper"
+SUPPORT_DIR="${HOME}/Library/Application Support/AutoSidePanel"
 
-launchctl bootout "gui/${UID_NUM}/${AGENT_LABEL}" >/dev/null 2>&1 || true
-
-if [ -f "${PLIST_PATH}" ]; then
-  rm -f "${PLIST_PATH}"
-  echo "已移除后台服务配置：${PLIST_PATH}"
-fi
+# Stop running app and legacy LaunchAgent
+pkill -x "AutoSidePanel" >/dev/null 2>&1 || true
+launchctl bootout "gui/$(id -u)/${LEGACY_AGENT}" >/dev/null 2>&1 || true
+rm -f "${HOME}/Library/LaunchAgents/${LEGACY_AGENT}.plist"
 
 MANIFEST_DIRS=(
   "${HOME}/Library/Application Support/Google/Chrome/NativeMessagingHosts"
@@ -29,9 +25,18 @@ for dir in "${MANIFEST_DIRS[@]}"; do
   fi
 done
 
-if [ -d "${INSTALL_DIR}" ]; then
-  rm -rf "${INSTALL_DIR}"
-  echo "已移除：${INSTALL_DIR}"
+for app_path in \
+  "${HOME}/Applications/Auto Side Panel.app" \
+  "/Applications/Auto Side Panel.app"
+do
+  if [ -d "${app_path}" ]; then
+    rm -rf "${app_path}" 2>/dev/null && echo "已移除：${app_path}" || true
+  fi
+done
+
+if [ -d "${SUPPORT_DIR}" ]; then
+  rm -rf "${SUPPORT_DIR}"
+  echo "已移除：${SUPPORT_DIR}"
 fi
 
 echo "macOS 本地助手卸载完成。"

@@ -3,10 +3,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="${SCRIPT_DIR}/build/dmg-stage"
-APP_NAME="Auto Side Panel Installer.app"
+APP_NAME="Auto Side Panel.app"
 APP_DIR="${BUILD_DIR}/${APP_NAME}"
-HELPER_APP_NAME="Auto Side Panel Helper.app"
-HELPER_APP_DIR="${APP_DIR}/Contents/Resources/${HELPER_APP_NAME}"
 DMG_STAGING="${BUILD_DIR}/dmg-root"
 OUT_DMG="${SCRIPT_DIR}/build/AutoSidePanel-macOS.dmg"
 
@@ -23,31 +21,24 @@ for arg in "$@"; do
 done
 
 rm -rf "${BUILD_DIR}"
-mkdir -p \
-  "${APP_DIR}/Contents/MacOS" \
-  "${APP_DIR}/Contents/Resources" \
-  "${HELPER_APP_DIR}/Contents/MacOS" \
-  "${HELPER_APP_DIR}/Contents/Resources" \
-  "${DMG_STAGING}"
+mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources" "${DMG_STAGING}"
 
-echo "[1/6] 编译 universal2 (arm64 + x86_64) 本地助手与安装器..."
-swiftc -O -target arm64-apple-macos14.0 -framework Cocoa -framework ApplicationServices \
-  "${SCRIPT_DIR}/main.swift" -o "${BUILD_DIR}/host-arm64"
-swiftc -O -target x86_64-apple-macos14.0 -framework Cocoa -framework ApplicationServices \
-  "${SCRIPT_DIR}/main.swift" -o "${BUILD_DIR}/host-x86_64"
-lipo -create "${BUILD_DIR}/host-arm64" "${BUILD_DIR}/host-x86_64" \
-  -output "${HELPER_APP_DIR}/Contents/MacOS/auto-side-panel-host"
+echo "[1/6] 编译 universal2 (arm64 + x86_64) Auto Side Panel.app..."
+swiftc -O -target arm64-apple-macos14.0 -framework Cocoa -framework ApplicationServices -framework ServiceManagement \
+  "${SCRIPT_DIR}/main.swift" -o "${BUILD_DIR}/app-arm64"
+swiftc -O -target x86_64-apple-macos14.0 -framework Cocoa -framework ApplicationServices -framework ServiceManagement \
+  "${SCRIPT_DIR}/main.swift" -o "${BUILD_DIR}/app-x86_64"
+lipo -create "${BUILD_DIR}/app-arm64" "${BUILD_DIR}/app-x86_64" \
+  -output "${APP_DIR}/Contents/MacOS/AutoSidePanel"
 
 swiftc -O -target arm64-apple-macos14.0 -framework Cocoa \
-  "${SCRIPT_DIR}/InstallerApp.swift" -o "${BUILD_DIR}/installer-arm64"
+  "${SCRIPT_DIR}/BridgeMain.swift" -o "${BUILD_DIR}/bridge-arm64"
 swiftc -O -target x86_64-apple-macos14.0 -framework Cocoa \
-  "${SCRIPT_DIR}/InstallerApp.swift" -o "${BUILD_DIR}/installer-x86_64"
-lipo -create "${BUILD_DIR}/installer-arm64" "${BUILD_DIR}/installer-x86_64" \
-  -output "${APP_DIR}/Contents/MacOS/AutoSidePanelInstaller"
+  "${SCRIPT_DIR}/BridgeMain.swift" -o "${BUILD_DIR}/bridge-x86_64"
+lipo -create "${BUILD_DIR}/bridge-arm64" "${BUILD_DIR}/bridge-x86_64" \
+  -output "${APP_DIR}/Contents/MacOS/native-bridge"
 
-chmod +x \
-  "${HELPER_APP_DIR}/Contents/MacOS/auto-side-panel-host" \
-  "${APP_DIR}/Contents/MacOS/AutoSidePanelInstaller"
+chmod +x "${APP_DIR}/Contents/MacOS/AutoSidePanel" "${APP_DIR}/Contents/MacOS/native-bridge"
 
 echo "[2/6] 生成 AppIcon.icns 与 Info.plist..."
 ICONSET_DIR="${BUILD_DIR}/AppIcon.iconset"
@@ -149,40 +140,6 @@ for (sz, name) in specs {
 }
 SWIFT_EOF
 iconutil -c icns "${ICONSET_DIR}" -o "${APP_DIR}/Contents/Resources/AppIcon.icns"
-cp "${APP_DIR}/Contents/Resources/AppIcon.icns" "${HELPER_APP_DIR}/Contents/Resources/AppIcon.icns"
-
-cat > "${HELPER_APP_DIR}/Contents/Info.plist" <<'EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key>
-  <string>zh_CN</string>
-  <key>CFBundleDisplayName</key>
-  <string>Auto Side Panel Helper</string>
-  <key>CFBundleExecutable</key>
-  <string>auto-side-panel-host</string>
-  <key>CFBundleIconFile</key>
-  <string>AppIcon</string>
-  <key>CFBundleIdentifier</key>
-  <string>com.autosidepanel.helper</string>
-  <key>CFBundleInfoDictionaryVersion</key>
-  <string>6.0</string>
-  <key>CFBundleName</key>
-  <string>Auto Side Panel Helper</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleShortVersionString</key>
-  <string>1.1.0</string>
-  <key>CFBundleVersion</key>
-  <string>2</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>14.0</string>
-  <key>LSUIElement</key>
-  <true/>
-</dict>
-</plist>
-EOF
 
 cat > "${APP_DIR}/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -192,23 +149,23 @@ cat > "${APP_DIR}/Contents/Info.plist" <<'EOF'
   <key>CFBundleDevelopmentRegion</key>
   <string>zh_CN</string>
   <key>CFBundleDisplayName</key>
-  <string>Auto Side Panel 本地助手</string>
+  <string>Auto Side Panel</string>
   <key>CFBundleExecutable</key>
-  <string>AutoSidePanelInstaller</string>
+  <string>AutoSidePanel</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>com.autosidepanel.installer</string>
+  <string>com.autosidepanel.app</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>Auto Side Panel Installer</string>
+  <string>Auto Side Panel</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.1.0</string>
+  <string>1.2.0</string>
   <key>CFBundleVersion</key>
-  <string>2</string>
+  <string>3</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>NSHighResolutionCapable</key>
@@ -227,13 +184,11 @@ if [ "${LOCAL_MODE}" -eq 0 ]; then
     exit 1
   fi
 
-  echo "[3/6] 使用 Developer ID 证书签名（由内而外）：${SIGN_IDENTITY}"
+  echo "[3/6] 使用 Developer ID 证书签名：${SIGN_IDENTITY}"
   codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" \
-    "${HELPER_APP_DIR}/Contents/MacOS/auto-side-panel-host"
+    "${APP_DIR}/Contents/MacOS/native-bridge"
   codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" \
-    "${HELPER_APP_DIR}"
-  codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" \
-    "${APP_DIR}/Contents/MacOS/AutoSidePanelInstaller"
+    "${APP_DIR}/Contents/MacOS/AutoSidePanel"
   codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" \
     "${APP_DIR}"
   codesign --verify --deep --strict --verbose=2 "${APP_DIR}"
@@ -244,19 +199,18 @@ else
   fi
   if [ -n "${LOCAL_IDENTITY}" ]; then
     echo "[3/6] 本地测试模式，使用开发证书签名：${LOCAL_IDENTITY}"
-    codesign --force --sign "${LOCAL_IDENTITY}" "${HELPER_APP_DIR}/Contents/MacOS/auto-side-panel-host"
-    codesign --force --sign "${LOCAL_IDENTITY}" "${HELPER_APP_DIR}"
-    codesign --force --sign "${LOCAL_IDENTITY}" "${APP_DIR}/Contents/MacOS/AutoSidePanelInstaller"
+    codesign --force --sign "${LOCAL_IDENTITY}" "${APP_DIR}/Contents/MacOS/native-bridge"
+    codesign --force --sign "${LOCAL_IDENTITY}" "${APP_DIR}/Contents/MacOS/AutoSidePanel"
     codesign --force --sign "${LOCAL_IDENTITY}" "${APP_DIR}"
   else
     echo "[3/6] 本地测试模式，使用 ad-hoc 签名"
-    codesign --force --deep --sign - "${HELPER_APP_DIR}"
     codesign --force --deep --sign - "${APP_DIR}"
   fi
 fi
 
-echo "[4/6] 打包 DMG..."
+echo "[4/6] 打包 DMG（含 Applications 拖拽快捷方式）..."
 cp -R "${APP_DIR}" "${DMG_STAGING}/"
+ln -s /Applications "${DMG_STAGING}/Applications"
 rm -f "${OUT_DMG}"
 hdiutil create \
   -volname "Auto Side Panel" \

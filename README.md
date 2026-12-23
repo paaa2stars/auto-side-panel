@@ -8,7 +8,7 @@ Chrome 扩展 API（`chrome.sidePanel`）只能控制扩展自身的侧边栏，
 
 因此本项目采用 **Chrome 插件 + 轻量本地助手（Native Messaging）**：
 - **Chrome 插件（`extension/`）**：监听任意页面（含嵌入式 iframe）的视频原生全屏进入/退出。
-- **macOS 本地助手（`native-host/macos/`）**：独立 `LaunchAgent` 后台服务（`Auto Side Panel Helper.app`）+ 轻量 Native Messaging 本地 Unix Socket 桥接；仅需给 `Auto Side Panel Helper` 自身授辅助功能权限，无需给 Chrome 授任何系统权限。
+- **macOS 本地助手（`native-host/macos/`）**：标准菜单栏应用 `Auto Side Panel.app`（支持安装到 `~/Applications` 或 `/Applications`）+ 轻量 Native Messaging 本地 Unix Socket 桥接。
 - **Windows 本地助手（`native-host/windows/`）**：原生 C# 程序，通过 Windows UI Automation 实现同等能力，使用系统自带 .NET Framework 4.x 编译，零第三方依赖。
 
 ## 安装步骤
@@ -25,7 +25,7 @@ Chrome 扩展 API（`chrome.sidePanel`）只能控制扩展自身的侧边栏，
 #### 方式 A：直接从插件弹窗下载（推荐）
 
 点击 Chrome 工具栏上的 **Auto Side Panel** 图标，未连接时弹窗会自动识别你的操作系统并显示下载按钮：
-- **macOS**：点击「下载 macOS 本地助手」，解压 `AutoSidePanel-macOS-Installer.zip` 后打开 `Install-AutoSidePanel.command`；安装完成后系统会自动弹出辅助功能授权提示，在列表中开启 **Auto Side Panel Helper**（无需授权 Chrome），回到插件点击「重新检测」。
+- **macOS**：点击「下载 macOS 本地助手」，解压 `AutoSidePanel-macOS-Installer.zip` 后打开 `Install-AutoSidePanel.command`，安装到 `~/Applications/Auto Side Panel.app` 并在打开的窗口中完成辅助功能授权，回到插件点击「重新检测」。
 - **Windows**：点击「下载 Windows 本地助手」，双击运行 `Install-AutoSidePanel-Windows.cmd`；安装完成后回到插件点击「重新检测」。
 
 #### 方式 B：命令行安装（开发者）
@@ -69,7 +69,7 @@ powershell -ExecutionPolicy Bypass -File .\native-host\windows\uninstall.ps1
 
 ## 诊断排查
 
-- **macOS**：运行 `~/Library/Application\ Support/AutoSidePanel/Auto\ Side\ Panel\ Helper.app/Contents/MacOS/auto-side-panel-host --inspect` 可查看当前检测到的侧边栏信息；`--check-permission` 可检查辅助功能权限；`--request-permission` 可重新触发系统授权弹窗。
+- **macOS**：运行 `~/Applications/Auto\ Side\ Panel.app/Contents/MacOS/native-bridge --inspect` 可查看当前检测到的侧边栏信息；`--check-permission` 可检查辅助功能权限；`--request-permission` 可触发系统授权。
 - **Windows**：运行 `"$env:LOCALAPPDATA\AutoSidePanel\AutoSidePanelHost.exe" --inspect` 可查看当前检测到的侧边栏信息。
 - 如果通过 Chrome Web Store 或自定义打包修改了扩展 ID，可在执行安装脚本时传入新的扩展 ID：
   - macOS：`./native-host/macos/install.sh <你的扩展ID>`
