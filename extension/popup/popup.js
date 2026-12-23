@@ -149,12 +149,23 @@ async function triggerInstallerDownload() {
 
   try {
     const url = chrome.runtime.getURL(installer.assetPath);
-    await chrome.downloads.download({
-      url,
-      filename: installer.filename,
-      conflictAction: 'uniquify',
-      saveAs: false
-    });
+
+    if (chrome.downloads && typeof chrome.downloads.download === 'function') {
+      await chrome.downloads.download({
+        url,
+        filename: installer.filename,
+        conflictAction: 'uniquify',
+        saveAs: false
+      });
+    } else {
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = installer.filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    }
+
     showDownloadFeedback('已开始下载，请打开下载的文件完成安装。');
   } catch (err) {
     showDownloadFeedback(`下载失败：${err.message || '请重试'}`, true);
