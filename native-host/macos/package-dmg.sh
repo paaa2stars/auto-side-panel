@@ -328,6 +328,7 @@ fi
 
 rm -f "${RW_DMG}" "${OUT_DMG}"
 hdiutil create \
+  -fs HFS+ \
   -volname "${VOL_NAME}" \
   -srcfolder "${DMG_STAGING}" \
   -ov \
@@ -335,7 +336,8 @@ hdiutil create \
   -size 32m \
   "${RW_DMG}" >/dev/null
 
-hdiutil attach "${RW_DMG}" -mountpoint "${MOUNT_POINT}" -nobrowse >/dev/null
+# Attach without -nobrowse so Finder reliably resolves the background picture alias into .DS_Store
+hdiutil attach "${RW_DMG}" -mountpoint "${MOUNT_POINT}" -readwrite -noverify >/dev/null
 chflags hidden "${MOUNT_POINT}/.background" >/dev/null 2>&1 || true
 
 # Configure Finder window layout, icon size, positions, and background image
@@ -343,6 +345,7 @@ osascript <<APPLESCRIPT
 tell application "Finder"
   tell disk "${VOL_NAME}"
     open
+    delay 1
     set current view of container window to icon view
     set toolbar visible of container window to false
     set statusbar visible of container window to false
@@ -352,9 +355,15 @@ tell application "Finder"
     set icon size of viewOptions to 96
     set text size of viewOptions to 13
     set background picture of viewOptions to file ".background:bg.png"
-    set position of item "${APP_NAME}" of container window to {148, 166}
-    set position of item "Applications" of container window to {392, 166}
+    set position of item "${APP_NAME}" of container window to {148, 168}
+    set position of item "Applications" of container window to {392, 168}
+    try
+      set position of item ".background" of container window to {2000, 2000}
+    end try
     update without registering applications
+    delay 2
+    close
+    open
     delay 1
     close
   end tell
@@ -362,6 +371,7 @@ end tell
 APPLESCRIPT
 
 sync
+ls -la "${MOUNT_POINT}/.DS_Store" || true
 hdiutil detach "${MOUNT_POINT}" >/dev/null
 
 hdiutil convert "${RW_DMG}" -format UDZO -imagekey zlib-level=9 -o "${OUT_DMG}" >/dev/null
