@@ -504,6 +504,7 @@ final class ChromeController {
                 let title = axString(el, kAXTitleAttribute)
                 let desc = axString(el, kAXDescriptionAttribute)
                 let subrole = (role == "AXCheckBox" || role == "AXButton") ? axString(el, kAXSubroleAttribute) : ""
+                let valStr = (role == "AXStaticText" || role == "AXHeading") ? axString(el, kAXValueAttribute) : ""
                 let info = AXNodeInfo(
                     element: el,
                     role: role,
@@ -513,7 +514,7 @@ final class ChromeController {
                     description: desc,
                     help: "",
                     identifier: "",
-                    valueString: "",
+                    valueString: valStr,
                     frame: nil
                 )
                 result.append((info, parent))
