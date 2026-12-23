@@ -208,174 +208,146 @@ else
   fi
 fi
 
-echo "[4/6] 打包 DMG（生成视觉引导背景与窗口布局）..."
-cp -R "${APP_DIR}" "${DMG_STAGING}/"
-ln -s /Applications "${DMG_STAGING}/Applications"
-mkdir -p "${DMG_STAGING}/.background"
+echo "[4/6] 打包 DMG（生成 HiDPI 拖拽引导背景与精确窗口布局）..."
+BG_1X="${BUILD_DIR}/bg.png"
+BG_2X="${BUILD_DIR}/bg@2x.png"
+BG_TIFF="${BUILD_DIR}/bg.tiff"
 
-# Render 2x Retina DMG background image (540x340 pt = 1080x680 px)
-swift - "${DMG_STAGING}/.background/bg.png" <<'SWIFT_BG_EOF'
+swift - "${BG_1X}" "${BG_2X}" <<'SWIFT_BG_EOF'
 import Cocoa
 import CoreGraphics
 
-let outPath = CommandLine.arguments[1]
-let w = 1080
-let h = 680
-let scale: CGFloat = 2.0
+let path1x = CommandLine.arguments[1]
+let path2x = CommandLine.arguments[2]
 
-let rep = NSBitmapImageRep(
-    bitmapDataPlanes: nil,
-    pixelsWide: w,
-    pixelsHigh: h,
-    bitsPerSample: 8,
-    samplesPerPixel: 4,
-    hasAlpha: true,
-    isPlanar: false,
-    colorSpaceName: .deviceRGB,
-    bytesPerRow: 0,
-    bitsPerPixel: 0
-)!
-rep.size = NSSize(width: CGFloat(w) / scale, height: CGFloat(h) / scale)
+func renderBackground(scale: CGFloat, outPath: String) {
+    let width: CGFloat = 540
+    let height: CGFloat = 340
+    let pw = Int(width * scale)
+    let ph = Int(height * scale)
 
-NSGraphicsContext.saveGraphicsState()
-let nsCtx = NSGraphicsContext(bitmapImageRep: rep)!
-NSGraphicsContext.current = nsCtx
-let ctx = nsCtx.cgContext
-ctx.setAllowsAntialiasing(true)
-ctx.setShouldAntialias(true)
+    let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: pw,
+        pixelsHigh: ph,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    )!
+    rep.size = NSSize(width: width, height: height)
 
-let width = CGFloat(w) / scale
-let height = CGFloat(h) / scale
-let cs = CGColorSpaceCreateDeviceRGB()
+    NSGraphicsContext.saveGraphicsState()
+    let nsCtx = NSGraphicsContext(bitmapImageRep: rep)!
+    NSGraphicsContext.current = nsCtx
+    let ctx = nsCtx.cgContext
+    ctx.setAllowsAntialiasing(true)
+    ctx.setShouldAntialias(true)
 
-// Subtle light gradient background
-let bgColors = [
-    CGColor(red: 0.985, green: 0.99, blue: 1.0, alpha: 1.0),
-    CGColor(red: 0.945, green: 0.96, blue: 0.985, alpha: 1.0)
-] as CFArray
-if let grad = CGGradient(colorsSpace: cs, colors: bgColors, locations: [0.0, 1.0]) {
-    ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: height), end: CGPoint(x: 0, y: 0), options: [])
+    let cs = CGColorSpaceCreateDeviceRGB()
+    let bgColors = [
+        CGColor(red: 0.985, green: 0.99, blue: 1.0, alpha: 1.0),
+        CGColor(red: 0.945, green: 0.96, blue: 0.985, alpha: 1.0)
+    ] as CFArray
+    if let grad = CGGradient(colorsSpace: cs, colors: bgColors, locations: [0.0, 1.0]) {
+        ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: height), end: CGPoint(x: 0, y: 0), options: [])
+    }
+
+    // Subtle card frame around drop zone
+    let cardRect = CGRect(x: 42, y: 74, width: width - 84, height: 192)
+    let cardPath = CGPath(roundedRect: cardRect, cornerWidth: 18, cornerHeight: 18, transform: nil)
+    ctx.saveGState()
+    ctx.addPath(cardPath)
+    ctx.setFillColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.78))
+    ctx.fillPath()
+    ctx.addPath(cardPath)
+    ctx.setStrokeColor(CGColor(red: 0.82, green: 0.86, blue: 0.93, alpha: 0.95))
+    ctx.setLineWidth(1.2)
+    ctx.strokePath()
+    ctx.restoreGState()
+
+    // Center drag arrow (left -> right)
+    let cy: CGFloat = 172
+    let arrowColor = CGColor(red: 0.16, green: 0.42, blue: 0.92, alpha: 0.90)
+    ctx.saveGState()
+    ctx.setStrokeColor(arrowColor)
+    ctx.setLineWidth(3.5)
+    ctx.setLineCap(.round)
+    ctx.setLineJoin(.round)
+    ctx.move(to: CGPoint(x: 242, y: cy))
+    ctx.addLine(to: CGPoint(x: 296, y: cy))
+    ctx.strokePath()
+    ctx.move(to: CGPoint(x: 284, y: cy + 11))
+    ctx.addLine(to: CGPoint(x: 298, y: cy))
+    ctx.addLine(to: CGPoint(x: 284, y: cy - 11))
+    ctx.strokePath()
+    ctx.restoreGState()
+
+    let titleStyle = NSMutableParagraphStyle()
+    titleStyle.alignment = .center
+    let titleAttrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 15, weight: .semibold),
+        .foregroundColor: NSColor(calibratedRed: 0.11, green: 0.14, blue: 0.21, alpha: 1.0),
+        .paragraphStyle: titleStyle
+    ]
+    NSAttributedString(string: "将 Auto Side Panel 拖到右侧「应用程序」完成安装", attributes: titleAttrs)
+        .draw(in: NSRect(x: 24, y: height - 52, width: width - 48, height: 26))
+
+    let hintAttrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 12, weight: .regular),
+        .foregroundColor: NSColor(calibratedRed: 0.40, green: 0.45, blue: 0.54, alpha: 1.0),
+        .paragraphStyle: titleStyle
+    ]
+    NSAttributedString(string: "安装后请打开「应用程序」中的 Auto Side Panel 完成权限设置", attributes: hintAttrs)
+        .draw(in: NSRect(x: 24, y: 26, width: width - 48, height: 22))
+
+    NSGraphicsContext.restoreGraphicsState()
+
+    let pngData = rep.representation(using: .png, properties: [:])!
+    try! pngData.write(to: URL(fileURLWithPath: outPath))
 }
 
-// Dashed guide card around drop zone
-let cardRect = CGRect(x: 42, y: 74, width: width - 84, height: 192)
-let cardPath = CGPath(roundedRect: cardRect, cornerWidth: 18, cornerHeight: 18, transform: nil)
-ctx.saveGState()
-ctx.addPath(cardPath)
-ctx.setFillColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.72))
-ctx.fillPath()
-ctx.addPath(cardPath)
-ctx.setStrokeColor(CGColor(red: 0.82, green: 0.86, blue: 0.93, alpha: 0.9))
-ctx.setLineWidth(1.2)
-ctx.strokePath()
-ctx.restoreGState()
-
-// Center drag arrow (left -> right at y = 174 in Cocoa bottom-left coords, matching Finder y ~ 166)
-let cy: CGFloat = 174
-let arrowColor = CGColor(red: 0.16, green: 0.42, blue: 0.92, alpha: 0.88)
-ctx.saveGState()
-ctx.setStrokeColor(arrowColor)
-ctx.setLineWidth(3.5)
-ctx.setLineCap(.round)
-ctx.setLineJoin(.round)
-
-// Arrow shaft
-ctx.move(to: CGPoint(x: 242, y: cy))
-ctx.addLine(to: CGPoint(x: 296, y: cy))
-ctx.strokePath()
-
-// Arrow head
-ctx.move(to: CGPoint(x: 284, y: cy + 11))
-ctx.addLine(to: CGPoint(x: 298, y: cy))
-ctx.addLine(to: CGPoint(x: 284, y: cy - 11))
-ctx.strokePath()
-ctx.restoreGState()
-
-// Top title text
-let titleStyle = NSMutableParagraphStyle()
-titleStyle.alignment = .center
-let titleAttrs: [NSAttributedString.Key: Any] = [
-    .font: NSFont.systemFont(ofSize: 15, weight: .semibold),
-    .foregroundColor: NSColor(calibratedRed: 0.11, green: 0.14, blue: 0.21, alpha: 1.0),
-    .paragraphStyle: titleStyle
-]
-let titleStr = NSAttributedString(string: "将 Auto Side Panel 拖到右侧「应用程序」完成安装", attributes: titleAttrs)
-titleStr.draw(in: NSRect(x: 24, y: height - 52, width: width - 48, height: 26))
-
-// Bottom hint text
-let hintAttrs: [NSAttributedString.Key: Any] = [
-    .font: NSFont.systemFont(ofSize: 12, weight: .regular),
-    .foregroundColor: NSColor(calibratedRed: 0.40, green: 0.45, blue: 0.54, alpha: 1.0),
-    .paragraphStyle: titleStyle
-]
-let hintStr = NSAttributedString(string: "安装后请打开「应用程序」中的 Auto Side Panel 完成权限设置", attributes: hintAttrs)
-hintStr.draw(in: NSRect(x: 24, y: 26, width: width - 48, height: 22))
-
-NSGraphicsContext.restoreGraphicsState()
-
-let pngData = rep.representation(using: .png, properties: [:])!
-try! pngData.write(to: URL(fileURLWithPath: outPath))
+renderBackground(scale: 1.0, outPath: path1x)
+renderBackground(scale: 2.0, outPath: path2x)
 SWIFT_BG_EOF
 
-RW_DMG="${BUILD_DIR}/temp-rw.dmg"
-VOL_NAME="Auto Side Panel"
-MOUNT_POINT="/Volumes/${VOL_NAME}"
+tiffutil -cathidpicheck "${BG_1X}" "${BG_2X}" -out "${BG_TIFF}" >/dev/null
 
-# Detach if previously mounted
-if [ -d "${MOUNT_POINT}" ]; then
-  hdiutil detach "${MOUNT_POINT}" -force >/dev/null 2>&1 || true
+DMG_SETTINGS="${BUILD_DIR}/dmgbuild_settings.py"
+cat > "${DMG_SETTINGS}" <<EOF
+format = "UDZO"
+files = [r"${APP_DIR}"]
+symlinks = {"Applications": "/Applications"}
+background = r"${BG_TIFF}"
+window_rect = ((260, 220), (540, 340))
+default_view = "icon-view"
+show_status_bar = False
+show_tab_view = False
+show_toolbar = False
+show_pathbar = False
+show_sidebar = False
+icon_size = 96
+text_size = 13
+icon_locations = {
+    "${APP_NAME}": (148, 168),
+    "Applications": (392, 168),
+}
+EOF
+
+rm -f "${OUT_DMG}"
+if command -v dmgbuild >/dev/null 2>&1; then
+  dmgbuild -s "${DMG_SETTINGS}" "Auto Side Panel" "${OUT_DMG}"
+elif command -v uvx >/dev/null 2>&1; then
+  uvx --from dmgbuild dmgbuild -s "${DMG_SETTINGS}" "Auto Side Panel" "${OUT_DMG}"
+else
+  echo "警告：未找到 dmgbuild 或 uvx，回退为无背景图的基础 DMG。" >&2
+  cp -R "${APP_DIR}" "${DMG_STAGING}/"
+  ln -s /Applications "${DMG_STAGING}/Applications"
+  hdiutil create -volname "Auto Side Panel" -srcfolder "${DMG_STAGING}" -ov -format UDZO "${OUT_DMG}" >/dev/null
 fi
-
-rm -f "${RW_DMG}" "${OUT_DMG}"
-hdiutil create \
-  -fs HFS+ \
-  -volname "${VOL_NAME}" \
-  -srcfolder "${DMG_STAGING}" \
-  -ov \
-  -format UDRW \
-  -size 32m \
-  "${RW_DMG}" >/dev/null
-
-# Attach without -nobrowse so Finder reliably resolves the background picture alias into .DS_Store
-hdiutil attach "${RW_DMG}" -mountpoint "${MOUNT_POINT}" -readwrite -noverify >/dev/null
-chflags hidden "${MOUNT_POINT}/.background" >/dev/null 2>&1 || true
-
-# Configure Finder window layout, icon size, positions, and background image
-osascript <<APPLESCRIPT
-tell application "Finder"
-  tell disk "${VOL_NAME}"
-    open
-    delay 1
-    set current view of container window to icon view
-    set toolbar visible of container window to false
-    set statusbar visible of container window to false
-    set the bounds of container window to {260, 180, 800, 520}
-    set viewOptions to the icon view options of container window
-    set arrangement of viewOptions to not arranged
-    set icon size of viewOptions to 96
-    set text size of viewOptions to 13
-    set background picture of viewOptions to file ".background:bg.png"
-    set position of item "${APP_NAME}" of container window to {148, 168}
-    set position of item "Applications" of container window to {392, 168}
-    try
-      set position of item ".background" of container window to {2000, 2000}
-    end try
-    update without registering applications
-    delay 2
-    close
-    open
-    delay 1
-    close
-  end tell
-end tell
-APPLESCRIPT
-
-sync
-ls -la "${MOUNT_POINT}/.DS_Store" || true
-hdiutil detach "${MOUNT_POINT}" >/dev/null
-
-hdiutil convert "${RW_DMG}" -format UDZO -imagekey zlib-level=9 -o "${OUT_DMG}" >/dev/null
-rm -f "${RW_DMG}"
 
 if [ "${LOCAL_MODE}" -eq 0 ]; then
   echo "[5/6] 签名并公证 DMG..."
