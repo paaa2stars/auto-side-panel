@@ -12,22 +12,29 @@ const downloadFeedback = document.getElementById('download-feedback');
 const panelState = document.getElementById('panel-state');
 const btnRefresh = document.getElementById('btn-refresh');
 
-const INSTALLERS = {
-  mac: {
-    buttonLabel: '下载 macOS 本地助手',
-    assetPath: 'installers/AutoSidePanel-macOS-Installer.zip',
-    filename: 'AutoSidePanel-macOS-Installer.zip',
-    guideBody: '下载后解压并打开 Install-AutoSidePanel.command 完成安装，然后点击「重新检测」。'
-  },
-  win: {
-    buttonLabel: '下载 Windows 本地助手',
-    assetPath: 'installers/Install-AutoSidePanel-Windows.cmd',
-    filename: 'Install-AutoSidePanel-Windows.cmd',
-    guideBody: '下载后双击 Install-AutoSidePanel-Windows.cmd 完成安装，然后点击「重新检测」。'
-  }
+const MAC_DMG_INSTALLER = {
+  buttonLabel: '下载 macOS 本地助手',
+  assetPath: 'installers/AutoSidePanel-macOS.dmg',
+  filename: 'AutoSidePanel-macOS.dmg',
+  guideBody: '下载后双击 AutoSidePanel-macOS.dmg，打开安装器完成安装，然后点击「重新检测」。'
+};
+
+const MAC_ZIP_INSTALLER = {
+  buttonLabel: '下载 macOS 本地助手',
+  assetPath: 'installers/AutoSidePanel-macOS-Installer.zip',
+  filename: 'AutoSidePanel-macOS-Installer.zip',
+  guideBody: '下载后解压并打开 Install-AutoSidePanel.command 完成安装，然后点击「重新检测」。'
+};
+
+const WIN_INSTALLER = {
+  buttonLabel: '下载 Windows 本地助手',
+  assetPath: 'installers/Install-AutoSidePanel-Windows.cmd',
+  filename: 'Install-AutoSidePanel-Windows.cmd',
+  guideBody: '下载后双击 Install-AutoSidePanel-Windows.cmd 完成安装，然后点击「重新检测」。'
 };
 
 let detectedOs = null;
+let cachedInstaller = undefined;
 
 async function getCurrentOs() {
   if (detectedOs) {
@@ -40,6 +47,33 @@ async function getCurrentOs() {
     detectedOs = 'unknown';
   }
   return detectedOs;
+}
+
+async function resolveInstaller() {
+  if (cachedInstaller !== undefined) {
+    return cachedInstaller;
+  }
+  const os = await getCurrentOs();
+  if (os === 'win') {
+    cachedInstaller = WIN_INSTALLER;
+    return cachedInstaller;
+  }
+  if (os === 'mac') {
+    try {
+      const dmgUrl = chrome.runtime.getURL(MAC_DMG_INSTALLER.assetPath);
+      const res = await fetch(dmgUrl, { method: 'HEAD' });
+      if (res.ok) {
+        cachedInstaller = MAC_DMG_INSTALLER;
+        return cachedInstaller;
+      }
+    } catch {
+      // Fall back to open-source script installer zip when local DMG is not present
+    }
+    cachedInstaller = MAC_ZIP_INSTALLER;
+    return cachedInstaller;
+  }
+  cachedInstaller = null;
+  return null;
 }
 
 function setDotState(state) {
@@ -87,8 +121,7 @@ async function renderStatus(status) {
   toggleEnabled.checked = Boolean(status.enabled);
 
   if (!status.connected) {
-    const os = await getCurrentOs();
-    const installer = INSTALLERS[os] || null;
+    const installer = await resolveInstaller();
 
     setDotState('warn');
     statusTitle.textContent = '未连接本地助手';
@@ -138,8 +171,7 @@ async function renderStatus(status) {
 }
 
 async function triggerInstallerDownload() {
-  const os = await getCurrentOs();
-  const installer = INSTALLERS[os];
+  const installer = await resolveInstaller();
   if (!installer) {
     return;
   }

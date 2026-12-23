@@ -3,3 +3,4 @@ native-host/macos/build/
 native-host/windows/bin/
 native-host/windows/obj/
 *.exe
+*.dmg
