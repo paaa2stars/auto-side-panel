@@ -1565,7 +1565,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         } else {
             statusDot.layer?.backgroundColor = NSColor.systemOrange.cgColor
             statusLabel.stringValue = "需要辅助功能权限"
-            detailLabel.stringValue = "点击下方按钮前往系统设置，在「辅助功能」中开启 Auto Side Panel。"
+            if #available(macOS 27.3, *) {
+                detailLabel.stringValue = "点击下方按钮前往「辅助功能」，点左下角「+」添加 Auto Side Panel，然后点「选取 App」选中 Google Chrome。"
+            } else {
+                detailLabel.stringValue = "点击下方按钮前往系统设置，在「辅助功能」中开启 Auto Side Panel。"
+            }
             primaryButton.title = "开启辅助功能权限"
         }
 

@@ -116,7 +116,7 @@ async function renderStatus(status) {
     panelState.textContent = '侧边栏：无权限';
     showGuide(
       '开启辅助功能权限',
-      '点击下方按钮前往系统设置，在「辅助功能」中开启 Auto Side Panel，再点击「重新检测」。',
+      '点击下方按钮前往「辅助功能」，添加 Auto Side Panel（若提示选取范围，点「选取 App」选中 Google Chrome），再点击「重新检测」。',
       {
         isError: true,
         actionLabel: '开启辅助功能权限',
@@ -194,7 +194,7 @@ async function triggerPermissionRequest() {
       await refreshStatus();
       return;
     }
-    showActionFeedback('已打开系统设置，请在「辅助功能」中开启 Auto Side Panel，再点击「重新检测」。');
+    showActionFeedback('已打开系统设置，添加并允许 Auto Side Panel 后点击「重新检测」。');
   } catch (err) {
     showActionFeedback(`请求失败：${err.message || '请重试'}`, true);
   } finally {

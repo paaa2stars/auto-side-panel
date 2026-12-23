@@ -25,7 +25,7 @@ Chrome 扩展 API（`chrome.sidePanel`）只能控制扩展自身的侧边栏，
 #### 方式 A：直接从插件弹窗下载（推荐）
 
 点击 Chrome 工具栏上的 **Auto Side Panel** 图标，未连接时弹窗会自动识别你的操作系统并显示下载按钮：
-- **macOS**：点击「下载 macOS 本地助手」，解压 `AutoSidePanel-macOS-Installer.zip` 后打开 `Install-AutoSidePanel.command`，安装到 `~/Applications/Auto Side Panel.app` 并在打开的窗口中完成辅助功能授权，回到插件点击「重新检测」。
+- **macOS**：点击「下载 macOS 本地助手」，解压 `AutoSidePanel-macOS-Installer.zip` 后打开 `Install-AutoSidePanel.command`，安装到 `~/Applications/Auto Side Panel.app`。在打开的窗口中点击「开启辅助功能权限」，按提示在「辅助功能」中添加 `Auto Side Panel`（macOS 27.3+ 点「选取 App」选中 Google Chrome），再回到插件点击「重新检测」。
 - **Windows**：点击「下载 Windows 本地助手」，双击运行 `Install-AutoSidePanel-Windows.cmd`；安装完成后回到插件点击「重新检测」。
 
 #### 方式 B：命令行安装（开发者）
