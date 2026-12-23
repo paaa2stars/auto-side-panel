@@ -2,23 +2,19 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 BUILD_DIR="${SCRIPT_DIR}/build/dmg-stage"
 APP_NAME="Auto Side Panel Installer.app"
 APP_DIR="${BUILD_DIR}/${APP_NAME}"
 DMG_STAGING="${BUILD_DIR}/dmg-root"
 OUT_DMG="${SCRIPT_DIR}/build/AutoSidePanel-macOS.dmg"
-EXT_DMG="${ROOT_DIR}/extension/installers/AutoSidePanel-macOS.dmg"
 
 LOCAL_MODE=0
-SYNC_TO_EXTENSION=1
 for arg in "$@"; do
   case "$arg" in
     --local|--unsigned) LOCAL_MODE=1 ;;
-    --no-sync) SYNC_TO_EXTENSION=0 ;;
     *)
       echo "未知参数：$arg" >&2
-      echo "用法：$0 [--local] [--no-sync]" >&2
+      echo "用法：$0 [--local]" >&2
       exit 1
       ;;
   esac
@@ -236,11 +232,4 @@ else
   echo "[5/6] 跳过公证（--local 本地测试模式）"
 fi
 
-if [ "${SYNC_TO_EXTENSION}" -eq 1 ]; then
-  echo "[6/6] 同步 DMG 到插件目录..."
-  mkdir -p "$(dirname "${EXT_DMG}")"
-  cp "${OUT_DMG}" "${EXT_DMG}"
-  echo "已更新：${EXT_DMG}"
-else
-  echo "[6/6] 完成（未覆盖插件内置安装包）：${OUT_DMG}"
-fi
+echo "[6/6] 打包完成：${OUT_DMG}"

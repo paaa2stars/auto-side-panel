@@ -25,7 +25,7 @@ Chrome 扩展 API（`chrome.sidePanel`）只能控制扩展自身的侧边栏，
 #### 方式 A：直接从插件弹窗下载（推荐）
 
 点击 Chrome 工具栏上的 **Auto Side Panel** 图标，未连接时弹窗会自动识别你的操作系统并显示下载按钮：
-- **macOS**：点击「下载 macOS 本地助手」（开源版默认下载 `AutoSidePanel-macOS-Installer.zip`，解压后打开 `Install-AutoSidePanel.command`；如本地自行构建了 `AutoSidePanel-macOS.dmg` 则自动优先下载 `.dmg` 图形安装器）。安装完成后在「系统设置 → 隐私与安全性 → 辅助功能」勾选 **Google Chrome**，回到插件点击「重新检测」。
+- **macOS**：点击「下载 macOS 本地助手」，解压 `AutoSidePanel-macOS-Installer.zip` 后打开 `Install-AutoSidePanel.command`；安装完成后在「系统设置 → 隐私与安全性 → 辅助功能」勾选 **Google Chrome**，回到插件点击「重新检测」。
 - **Windows**：点击「下载 Windows 本地助手」，双击运行 `Install-AutoSidePanel-Windows.cmd`；安装完成后回到插件点击「重新检测」。
 
 #### 方式 B：命令行安装（开发者）
@@ -57,7 +57,7 @@ powershell -ExecutionPolicy Bypass -File .\native-host\windows\uninstall.ps1
 
 > 维护与本地打包：
 > - 修改本地助手源码后，运行 `python3 scripts/build-installers.py` 可同步开源版双平台安装包。
-> - 如需在 macOS 本地自建图形安装器 `.dmg`（产物已被 `.gitignore` 忽略，不会提交到仓库）：运行 `./native-host/macos/package-dmg.sh --local`（使用本机开发证书）或 `./native-host/macos/package-dmg.sh`（使用 `Developer ID Application` 证书并公证）。
+> - 如需在 macOS 本地自建图形安装器 `.dmg`（输出到 `native-host/macos/build/AutoSidePanel-macOS.dmg`）：运行 `./native-host/macos/package-dmg.sh --local`（使用本机开发证书）或 `./native-host/macos/package-dmg.sh`（使用 `Developer ID Application` 证书并公证）。
 
 ## 行为说明
 
