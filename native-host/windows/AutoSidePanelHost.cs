@@ -420,8 +420,8 @@ namespace AutoSidePanelHost
                 if (snap == null) continue;
                 list.Add(snap);
 
-                // Skip web document DOM subtrees for speed and precision
-                if (snap.ControlType == ControlType.Document || depth >= maxDepth)
+                // Skip web document DOM and tab strips for fast traversal
+                if (snap.ControlType == ControlType.Document || snap.ControlType == ControlType.Tab || depth >= maxDepth)
                 {
                     continue;
                 }
@@ -740,8 +740,6 @@ namespace AutoSidePanelHost
 
         public Tuple<bool, string> ReopenSidePanel(WindowHint hint, SavedPanel savedPanel)
         {
-            Thread.Sleep(300);
-
             var window = FindTargetWindow(hint);
             if (window == null)
             {
@@ -753,35 +751,36 @@ namespace AutoSidePanelHost
                 return Tuple.Create(false, "already_open");
             }
 
-            for (int attempt = 0; attempt < 6; attempt++)
+            var currentWindow = window;
+            var buttons = new List<NodeSnapshot>();
+            for (int attempt = 0; attempt < 12; attempt++)
             {
-                var currentWindow = FindTargetWindow(hint) ?? window;
+                currentWindow = FindTargetWindow(hint) ?? window;
                 if (InspectSidePanel(currentWindow).Saved.isOpen)
                 {
                     return Tuple.Create(false, "already_open");
                 }
-
-                var buttons = CollectToolbarButtons(currentWindow);
-                if (savedPanel != null)
-                {
-                    var btn = FindBestRestoreToolbarButton(buttons, savedPanel);
-                    if (btn != null && InvokeElement(btn.Element))
-                    {
-                        if (WaitForSidePanelState(currentWindow, true, 900))
-                        {
-                            return Tuple.Create(true, "reopened_via_toolbar");
-                        }
-                    }
-                }
-
-                if (buttons.Count > 0 && attempt >= 1)
+                buttons = CollectToolbarButtons(currentWindow);
+                if (buttons.Count > 0)
                 {
                     break;
                 }
-                Thread.Sleep(250);
+                Thread.Sleep(50);
             }
 
-            var targetWin = FindTargetWindow(hint) ?? window;
+            if (savedPanel != null)
+            {
+                var btn = FindBestRestoreToolbarButton(buttons, savedPanel);
+                if (btn != null && InvokeElement(btn.Element))
+                {
+                    if (WaitForSidePanelState(currentWindow, true, 600))
+                    {
+                        return Tuple.Create(true, "reopened_via_toolbar");
+                    }
+                }
+            }
+
+            var targetWin = currentWindow;
 
             // Unpinned extension fallback via Extensions toolbar button
             if (savedPanel != null && !string.IsNullOrWhiteSpace(savedPanel.title))

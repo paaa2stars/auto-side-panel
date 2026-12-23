@@ -471,16 +471,55 @@ final class ChromeController {
         return windows.first
     }
 
-    private func collectChromeNodes(in root: AXUIElement, maxDepth: Int = 14, maxNodes: Int = 1200) -> [(AXNodeInfo, AXUIElement?)] {
+    private func collectChromeNodes(in root: AXUIElement, maxDepth: Int = 14, maxNodes: Int = 600, skipContainers: Bool = true) -> [(AXNodeInfo, AXUIElement?)] {
         var result: [(AXNodeInfo, AXUIElement?)] = []
         var stack: [(AXUIElement, AXUIElement?, Int)] = [(root, nil, 0)]
 
         while !stack.isEmpty && result.count < maxNodes {
             let (el, parent, depth) = stack.removeLast()
-            let info = axNodeInfo(el)
-            result.append((info, parent))
+            let role = axString(el, kAXRoleAttribute)
 
-            if info.role == "AXWebArea" || depth >= maxDepth {
+            // Skip web page DOM and tab strip subtrees for 10x faster traversal
+            if role == "AXWebArea" {
+                continue
+            }
+            if skipContainers && (role == "AXTabGroup" || role == "AXRadioButton") {
+                continue
+            }
+
+            let needsDetail = role == "AXButton"
+                || role == "AXSlider"
+                || role == "AXCheckBox"
+                || role == "AXPopUpButton"
+                || role == "AXMenuButton"
+                || role == "AXMenuItem"
+                || role == "AXToolbar"
+                || role == "AXStaticText"
+                || role == "AXHeading"
+                || role == "AXComboBox"
+                || role == "AXGroup"
+                || role == "AXSplitGroup"
+
+            if needsDetail {
+                let title = axString(el, kAXTitleAttribute)
+                let desc = axString(el, kAXDescriptionAttribute)
+                let subrole = (role == "AXCheckBox" || role == "AXButton") ? axString(el, kAXSubroleAttribute) : ""
+                let info = AXNodeInfo(
+                    element: el,
+                    role: role,
+                    subrole: subrole,
+                    roleDescription: "",
+                    title: title,
+                    description: desc,
+                    help: "",
+                    identifier: "",
+                    valueString: "",
+                    frame: nil
+                )
+                result.append((info, parent))
+            }
+
+            if depth >= maxDepth {
                 continue
             }
 
@@ -490,6 +529,36 @@ final class ChromeController {
             }
         }
         return result
+    }
+
+    // Ultra-fast short-circuit check used for polling and post-action verification
+    func isSidePanelOpenFast(in window: AXUIElement) -> Bool {
+        var stack: [(AXUIElement, Int)] = [(window, 0)]
+        var visited = 0
+        while !stack.isEmpty && visited < 400 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let role = axString(el, kAXRoleAttribute)
+            if role == "AXWebArea" || role == "AXTabGroup" || role == "AXRadioButton" {
+                continue
+            }
+            if role == "AXSlider" {
+                let text = (axString(el, kAXTitleAttribute) + " " + axString(el, kAXDescriptionAttribute)).lowercased()
+                if resizeHandleKeywords.contains(where: { text.contains($0) }) {
+                    return true
+                }
+            } else if role == "AXButton" {
+                let text = (axString(el, kAXTitleAttribute) + " " + axString(el, kAXDescriptionAttribute)).lowercased()
+                if closePanelExactKeywords.contains(where: { text.contains($0) }) {
+                    return true
+                }
+            }
+            if depth >= 12 { continue }
+            for child in axChildren(el).reversed() {
+                stack.append((child, depth + 1))
+            }
+        }
+        return false
     }
 
     private func isDevToolsText(_ text: String) -> Bool {
@@ -820,7 +889,7 @@ final class ChromeController {
     func closeSidePanel(in window: AXUIElement, detected: DetectedPanel) -> Bool {
         if let closeBtn = detected.closeButton {
             _ = axPress(closeBtn)
-            if waitForSidePanelState(in: window, expectedOpen: false, timeoutMs: 800) {
+            if waitForSidePanelState(in: window, expectedOpen: false, timeoutMs: 450) {
                 return true
             }
         }
@@ -829,74 +898,73 @@ final class ChromeController {
             let buttons = collectToolbarButtons(in: window)
             if let btn = buttons.first(where: { buttonMatchesSaved($0, saved: detected.saved, preferredName: btnName) }) {
                 _ = axPress(btn.element)
-                if waitForSidePanelState(in: window, expectedOpen: false, timeoutMs: 800) {
+                if waitForSidePanelState(in: window, expectedOpen: false, timeoutMs: 450) {
                     return true
                 }
             }
         }
 
-        return !inspectSidePanel(in: window).saved.isOpen
+        return !isSidePanelOpenFast(in: window)
     }
 
     func reopenSidePanel(app: AXUIElement, hint: WindowHint?, savedPanel: SavedPanel?) -> (reopened: Bool, reason: String) {
-        Thread.sleep(forTimeInterval: 0.32)
-
         guard let window = findTargetWindow(app: app, hint: hint) else {
             return (false, "window_not_found")
         }
 
-        if inspectSidePanel(in: window).saved.isOpen {
+        if isSidePanelOpenFast(in: window) {
             return (false, "already_open")
         }
 
-        for attempt in 0..<6 {
-            let currentWindow = findTargetWindow(app: app, hint: hint) ?? window
-            if inspectSidePanel(in: currentWindow).saved.isOpen {
+        // Wait briefly only until the toolbar becomes available after fullscreen exit
+        var currentWindow = window
+        var buttons: [AXNodeInfo] = []
+        for _ in 0..<12 {
+            currentWindow = findTargetWindow(app: app, hint: hint) ?? window
+            if isSidePanelOpenFast(in: currentWindow) {
                 return (false, "already_open")
             }
-
-            let buttons = collectToolbarButtons(in: currentWindow)
-
-            if let saved = savedPanel {
-                if let btn = findBestRestoreToolbarButton(buttons: buttons, saved: saved) {
-                    _ = axPress(btn.element)
-                    if waitForSidePanelState(in: currentWindow, expectedOpen: true, timeoutMs: 900) {
-                        return (true, "reopened_via_toolbar")
-                    }
-                }
-            }
-
-            if !buttons.isEmpty && attempt >= 1 {
+            buttons = collectToolbarButtons(in: currentWindow)
+            if !buttons.isEmpty {
                 break
             }
-            Thread.sleep(forTimeInterval: 0.25)
+            Thread.sleep(forTimeInterval: 0.05)
         }
 
-        let currentWindow = findTargetWindow(app: app, hint: hint) ?? window
+        // Strategy 1: Pinned or directly matched toolbar button (instant, no popup flash)
+        if let saved = savedPanel,
+           let btn = findBestRestoreToolbarButton(buttons: buttons, saved: saved) {
+            _ = axPress(btn.element)
+            if waitForSidePanelState(in: currentWindow, expectedOpen: true, timeoutMs: 600) {
+                return (true, "reopened_via_toolbar")
+            }
+        }
 
+        // Strategy 2: Chrome built-in menu bar items
         if let kind = savedPanel?.builtinKind {
             if reopenViaMenuBar(app: app, builtinKind: kind) {
-                if waitForSidePanelState(in: currentWindow, expectedOpen: true, timeoutMs: 1000) {
+                if waitForSidePanelState(in: currentWindow, expectedOpen: true, timeoutMs: 700) {
                     return (true, "reopened_via_menubar")
                 }
             }
         }
 
+        // Strategy 3: Unpinned extension via Extensions toolbar menu
         if let title = savedPanel?.title, !title.isEmpty {
-            if reopenViaExtensionsMenu(app: app, window: currentWindow, extensionTitle: title) {
-                if waitForSidePanelState(in: currentWindow, expectedOpen: true, timeoutMs: 1000) {
+            if reopenViaExtensionsMenu(app: app, window: currentWindow, toolbarButtons: buttons, extensionTitle: title) {
+                if waitForSidePanelState(in: currentWindow, expectedOpen: true, timeoutMs: 700) {
                     return (true, "reopened_via_extensions_menu")
                 }
             }
         }
 
-        let buttons = collectToolbarButtons(in: currentWindow)
+        // Strategy 4: Generic "Show side panel" button if present
         if let genericBtn = buttons.first(where: { btn in
             let text = "\(btn.title) \(btn.description) \(btn.help)".lowercased()
             return genericOpenSidePanelLabels.contains { text.contains($0) }
         }) {
             _ = axPress(genericBtn.element)
-            if waitForSidePanelState(in: currentWindow, expectedOpen: true, timeoutMs: 900) {
+            if waitForSidePanelState(in: currentWindow, expectedOpen: true, timeoutMs: 600) {
                 return (true, "reopened_via_generic_button")
             }
         }
@@ -985,8 +1053,8 @@ final class ChromeController {
         return false
     }
 
-    private func reopenViaExtensionsMenu(app: AXUIElement, window: AXUIElement, extensionTitle: String) -> Bool {
-        let buttons = collectToolbarButtons(in: window)
+    private func reopenViaExtensionsMenu(app: AXUIElement, window: AXUIElement, toolbarButtons: [AXNodeInfo], extensionTitle: String) -> Bool {
+        let buttons = toolbarButtons.isEmpty ? collectToolbarButtons(in: window) : toolbarButtons
         guard let extButton = buttons.first(where: { btn in
             let text = "\(btn.title) \(btn.description) \(btn.help)".lowercased()
             return extensionsButtonLabels.contains { text.contains($0) }
@@ -994,19 +1062,31 @@ final class ChromeController {
             return false
         }
 
+        let existingCount = ((axCopyAttribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []).count
         guard axPress(extButton.element) else { return false }
-        Thread.sleep(forTimeInterval: 0.25)
 
         let normTitle = normalizeText(extensionTitle)
-        let windows = (axCopyAttribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [window]
-        for win in windows {
-            let nodes = collectChromeNodes(in: win, maxDepth: 12, maxNodes: 800)
-            if let match = nodes.first(where: { info, _ in
-                guard info.role == "AXButton" || info.role == "AXMenuItem" || info.role == "AXPopUpButton" else { return false }
-                let text = firstLineNormalized(info.primaryLabel)
-                return !text.isEmpty && (text == normTitle || text.contains(normTitle) || normTitle.contains(text))
-            }) {
-                return axPress(match.0.element)
+        let deadline = Date().addingTimeInterval(0.6)
+
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.035)
+            let windows = (axCopyAttribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [window]
+            // Prioritize newly popped-up extension menu window first
+            let searchOrder: [AXUIElement]
+            if windows.count > existingCount {
+                searchOrder = windows.filter { !CFEqual($0, window) } + [window]
+            } else {
+                searchOrder = windows
+            }
+            for win in searchOrder {
+                let nodes = collectChromeNodes(in: win, maxDepth: 10, maxNodes: 350)
+                if let match = nodes.first(where: { info, _ in
+                    guard info.role == "AXButton" || info.role == "AXMenuItem" || info.role == "AXPopUpButton" else { return false }
+                    let text = firstLineNormalized(info.primaryLabel)
+                    return !text.isEmpty && (text == normTitle || text.contains(normTitle) || normTitle.contains(text))
+                }) {
+                    return axPress(match.0.element)
+                }
             }
         }
 
@@ -1016,12 +1096,12 @@ final class ChromeController {
     private func waitForSidePanelState(in window: AXUIElement, expectedOpen: Bool, timeoutMs: Int) -> Bool {
         let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
         while Date() < deadline {
-            if inspectSidePanel(in: window).saved.isOpen == expectedOpen {
+            if isSidePanelOpenFast(in: window) == expectedOpen {
                 return true
             }
-            Thread.sleep(forTimeInterval: 0.08)
+            Thread.sleep(forTimeInterval: 0.025)
         }
-        return inspectSidePanel(in: window).saved.isOpen == expectedOpen
+        return isSidePanelOpenFast(in: window) == expectedOpen
     }
 }
 
@@ -1062,8 +1142,7 @@ final class SessionMonitor {
                 return
             }
 
-            let detected = controller.inspectSidePanel(in: window)
-            if detected.saved.isOpen {
+            if controller.isSidePanelOpenFast(in: window) {
                 self.markUserToggled(sessionId: sessionId)
                 self.stopTimerOnly(sessionId: sessionId)
                 messenger.sendJSON([

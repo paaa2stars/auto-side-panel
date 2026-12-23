@@ -10,7 +10,7 @@
     }
   }
 
-  const EXIT_DEBOUNCE_MS = 120;
+  const EXIT_DEBOUNCE_MS = 30;
   let isVideoFullscreen = false;
   let exitTimer = null;
 
