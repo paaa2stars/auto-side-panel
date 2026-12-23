@@ -17,7 +17,7 @@ permissions:
 jobs:
   build-macos:
     name: Build macOS DMG (universal2, ad-hoc)
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -68,7 +68,7 @@ jobs:
             /r:"$wpf\UIAutomationClient.dll" `
             /r:"$wpf\UIAutomationTypes.dll" `
             /r:"$wpf\WindowsBase.dll" `
-            windows/AutoSidePanel.cs
+            windows\AutoSidePanel.cs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows artifact

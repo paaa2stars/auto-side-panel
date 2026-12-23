@@ -10,7 +10,7 @@ on:
 jobs:
   macos-build:
     name: Build macOS (universal2)
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -60,13 +60,13 @@ jobs:
             /nologo `
             /optimize+ `
             /target:winexe `
-            /out:windows/bin/AutoSidePanel.exe `
+            /out:windows\bin\AutoSidePanel.exe `
             /r:System.Windows.Forms.dll `
             /r:System.Drawing.dll `
             /r:System.Web.Extensions.dll `
             /r:"$wpf\UIAutomationClient.dll" `
             /r:"$wpf\UIAutomationTypes.dll" `
             /r:"$wpf\WindowsBase.dll" `
-            windows/AutoSidePanel.cs
+            windows\AutoSidePanel.cs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Item windows/bin/AutoSidePanel.exe
