@@ -4,14 +4,16 @@ const STORAGE_SHORTCUTS_KEY = 'panelShortcuts';
 
 const form = document.getElementById('shortcut-form');
 const inputMatch = document.getElementById('input-match');
-const inputShortcut = document.getElementById('input-shortcut');
+const inputKey = document.getElementById('input-key');
+const modButtons = Array.from(document.querySelectorAll('.mod-btn'));
 const btnDetectCurrent = document.getElementById('btn-detect-current');
 const formFeedback = document.getElementById('form-feedback');
 const ruleList = document.getElementById('rule-list');
 const emptyTip = document.getElementById('empty-tip');
 
 let isMac = false;
-let pendingShortcut = null;
+const selectedMods = { meta: false, ctrl: false, alt: false, shift: false };
+let selectedCode = null;
 
 const MODIFIER_CODES = new Set([
   'ShiftLeft', 'ShiftRight',
@@ -87,6 +89,41 @@ function simplifyPanelTitle(rawTitle) {
   return trimmed;
 }
 
+function syncModifierButtons() {
+  for (const btn of modButtons) {
+    const mod = btn.dataset.mod;
+    const active = Boolean(selectedMods[mod]);
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+}
+
+function resetComposer() {
+  selectedMods.meta = false;
+  selectedMods.ctrl = false;
+  selectedMods.alt = false;
+  selectedMods.shift = false;
+  selectedCode = null;
+  inputKey.value = '';
+  syncModifierButtons();
+}
+
+function applyPlatformModLabels() {
+  const labels = isMac
+    ? { meta: '⌘', ctrl: '⌃', alt: '⌥', shift: '⇧' }
+    : { ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', meta: 'Win' };
+  const order = isMac ? ['meta', 'ctrl', 'alt', 'shift'] : ['ctrl', 'alt', 'shift', 'meta'];
+
+  const group = document.getElementById('mod-group');
+  for (const mod of order) {
+    const btn = modButtons.find((b) => b.dataset.mod === mod);
+    if (btn) {
+      btn.textContent = labels[mod];
+      group.appendChild(btn);
+    }
+  }
+}
+
 function showFeedback(text, isError = false) {
   formFeedback.textContent = text;
   formFeedback.classList.toggle('is-error', isError);
@@ -149,25 +186,35 @@ function renderRules(rules) {
   }
 }
 
-inputShortcut.addEventListener('focus', () => {
-  inputShortcut.classList.add('recording');
-  if (!pendingShortcut) {
-    inputShortcut.placeholder = '请直接按下组合键（如 ⌘M / Ctrl+Shift+S）';
+for (const btn of modButtons) {
+  btn.addEventListener('click', () => {
+    const mod = btn.dataset.mod;
+    selectedMods[mod] = !selectedMods[mod];
+    syncModifierButtons();
+    hideFeedback();
+    inputKey.focus();
+  });
+}
+
+inputKey.addEventListener('focus', () => {
+  inputKey.classList.add('recording');
+  if (!selectedCode) {
+    inputKey.placeholder = '按主键';
   }
 });
 
-inputShortcut.addEventListener('blur', () => {
-  inputShortcut.classList.remove('recording');
-  inputShortcut.placeholder = '点击后直接按组合键';
+inputKey.addEventListener('blur', () => {
+  inputKey.classList.remove('recording');
+  inputKey.placeholder = '主键';
 });
 
-inputShortcut.addEventListener('keydown', (event) => {
+inputKey.addEventListener('keydown', (event) => {
   event.preventDefault();
   event.stopPropagation();
 
   if (event.code === 'Backspace' || event.code === 'Delete') {
-    pendingShortcut = null;
-    inputShortcut.value = '';
+    selectedCode = null;
+    inputKey.value = '';
     return;
   }
 
@@ -175,22 +222,20 @@ inputShortcut.addEventListener('keydown', (event) => {
     return;
   }
 
-  const hasModifier = event.metaKey || event.ctrlKey || event.altKey;
-  if (!hasModifier && !/^F([1-9]|1[0-2])$/.test(event.code)) {
-    showFeedback('请使用包含 ⌘ / Ctrl / Alt 的组合键（或功能键 F1-F12）。', true);
-    return;
+  hideFeedback();
+
+  // If the user physically held modifier keys (and Chrome did not intercept it), sync them automatically.
+  // If they pressed a single key (e.g., "M"), preserve the toggled modifier buttons.
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
+    selectedMods.meta = Boolean(event.metaKey);
+    selectedMods.ctrl = Boolean(event.ctrlKey);
+    selectedMods.alt = Boolean(event.altKey);
+    selectedMods.shift = Boolean(event.shiftKey);
+    syncModifierButtons();
   }
 
-  hideFeedback();
-  pendingShortcut = {
-    code: event.code,
-    meta: Boolean(event.metaKey),
-    ctrl: Boolean(event.ctrlKey),
-    alt: Boolean(event.altKey),
-    shift: Boolean(event.shiftKey)
-  };
-  pendingShortcut.display = formatShortcutDisplay(pendingShortcut);
-  inputShortcut.value = pendingShortcut.display;
+  selectedCode = event.code;
+  inputKey.value = formatCodeLabel(event.code);
 });
 
 form.addEventListener('submit', async (event) => {
@@ -203,11 +248,26 @@ form.addEventListener('submit', async (event) => {
     inputMatch.focus();
     return;
   }
-  if (!pendingShortcut) {
-    showFeedback('请点击快捷键输入框并按下对应的组合键。', true);
-    inputShortcut.focus();
+  if (!selectedCode) {
+    showFeedback('请点选修饰键并在「主键」框按下对应按键（如 M）。', true);
+    inputKey.focus();
     return;
   }
+
+  const hasModifier = selectedMods.meta || selectedMods.ctrl || selectedMods.alt;
+  if (!hasModifier && !/^F([1-9]|1[0-2])$/.test(selectedCode)) {
+    showFeedback('请至少点选一个修饰键（⌘ / Ctrl / Alt），或使用 F1-F12 功能键。', true);
+    return;
+  }
+
+  const shortcut = {
+    code: selectedCode,
+    meta: selectedMods.meta,
+    ctrl: selectedMods.ctrl,
+    alt: selectedMods.alt,
+    shift: selectedMods.shift
+  };
+  shortcut.display = formatShortcutDisplay(shortcut);
 
   const rules = await loadRules();
   const norm = match.toLowerCase();
@@ -215,16 +275,15 @@ form.addEventListener('submit', async (event) => {
   const nextRule = {
     id: `sc-${Date.now()}`,
     match,
-    shortcut: pendingShortcut
+    shortcut
   };
   const next = [nextRule, ...filtered];
   await saveRules(next);
   renderRules(next);
 
   inputMatch.value = '';
-  inputShortcut.value = '';
-  pendingShortcut = null;
-  showFeedback(`已保存「${match}」的快捷键。`);
+  resetComposer();
+  showFeedback(`已保存「${match}」的快捷键：${shortcut.display}`);
 });
 
 btnDetectCurrent.addEventListener('click', async () => {
@@ -243,8 +302,8 @@ btnDetectCurrent.addEventListener('click', async () => {
     if (status.panel && status.panel.isOpen && status.panel.title) {
       const simplified = simplifyPanelTitle(status.panel.title);
       inputMatch.value = simplified;
-      inputShortcut.focus();
-      showFeedback(`已识别当前侧边栏：${simplified}，请直接按下它的切换快捷键。`);
+      inputKey.focus();
+      showFeedback(`已识别当前侧边栏：${simplified}，请点选修饰键并按下主键。`);
     } else {
       showFeedback('当前未检测到打开的侧边栏，请先在 Chrome 中打开目标侧边栏再试。', true);
     }
@@ -262,6 +321,7 @@ async function init() {
   } catch {
     isMac = navigator.platform.toLowerCase().includes('mac');
   }
+  applyPlatformModLabels();
   const rules = await loadRules();
   renderRules(rules);
 }

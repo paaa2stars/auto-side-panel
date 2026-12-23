@@ -21,19 +21,27 @@
       <div class="card-head">
         <div>
           <h2>侧边栏快捷键</h2>
-          <p class="hint">按侧边栏标题关键词匹配（不区分大小写），触发时优先发送对应快捷键。</p>
+          <p class="hint">先点修饰键再按单个主键（避免误触 Chrome 快捷键），也支持直接按组合键。</p>
         </div>
         <button type="button" class="secondary-btn" id="btn-detect-current">读取当前侧边栏</button>
       </div>
 
       <form class="add-form" id="shortcut-form">
-        <div class="field">
+        <div class="field field-name">
           <label for="input-match">侧边栏名称</label>
           <input type="text" id="input-match" placeholder="例如：Sider、Side Bar for Arc Users" autocomplete="off">
         </div>
         <div class="field field-shortcut">
-          <label for="input-shortcut">切换快捷键</label>
-          <input type="text" id="input-shortcut" placeholder="点击后直接按组合键" readonly autocomplete="off">
+          <label for="input-key">切换快捷键</label>
+          <div class="shortcut-composer">
+            <div class="mod-group" id="mod-group" role="group" aria-label="修饰键">
+              <button type="button" class="mod-btn" data-mod="meta" aria-pressed="false">⌘</button>
+              <button type="button" class="mod-btn" data-mod="ctrl" aria-pressed="false">⌃</button>
+              <button type="button" class="mod-btn" data-mod="alt" aria-pressed="false">⌥</button>
+              <button type="button" class="mod-btn" data-mod="shift" aria-pressed="false">⇧</button>
+            </div>
+            <input type="text" id="input-key" class="key-input" placeholder="主键" readonly autocomplete="off">
+          </div>
         </div>
         <button type="submit" class="primary-btn" id="btn-add">添加</button>
       </form>
