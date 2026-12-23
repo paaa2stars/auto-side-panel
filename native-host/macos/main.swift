@@ -367,66 +367,36 @@ final class ChromeController {
         "開發人員工具"
     ]
 
-    func checkAccessibility(targetBundleId: String? = nil) -> Bool {
-        if #available(macOS 27.3, *), let bundleId = targetBundleId, !bundleId.isEmpty {
-            let options: [CFString: Any] = [
-                kAXTrustedCheckOptionPrompt.takeUnretainedValue(): kCFBooleanFalse!,
-                kAXTrustedCheckOptionTargetBundleIdentifier: bundleId as CFString
-            ]
-            if AXIsProcessTrustedWithOptions(options as CFDictionary) {
-                return true
-            }
-        }
-        return AXIsProcessTrusted()
+    func checkAccessibility() -> Bool {
+        AXIsProcessTrusted()
     }
 
-    func requestAccessibilityPrompt(targetBundleId: String? = nil) -> Bool {
+    func requestAccessibilityPromptAndOpenSettings() -> Bool {
         var granted = false
-        let invokePrompt = {
-            if #available(macOS 27.3, *) {
-                let target = (targetBundleId?.isEmpty == false) ? targetBundleId! : "com.google.Chrome"
-                let options: [CFString: Any] = [
-                    kAXTrustedCheckOptionPrompt.takeUnretainedValue(): kCFBooleanTrue!,
-                    kAXTrustedCheckOptionTargetBundleIdentifier: target as CFString
-                ]
-                granted = AXIsProcessTrustedWithOptions(options as CFDictionary)
-            } else {
-                let options: [CFString: Any] = [
-                    kAXTrustedCheckOptionPrompt.takeUnretainedValue(): kCFBooleanTrue!
-                ]
-                granted = AXIsProcessTrustedWithOptions(options as CFDictionary)
+        let invoke = {
+            let options: [CFString: Any] = [
+                kAXTrustedCheckOptionPrompt.takeUnretainedValue(): kCFBooleanTrue!
+            ]
+            granted = AXIsProcessTrustedWithOptions(options as CFDictionary)
+            if !granted {
+                // Always open System Settings -> Privacy & Security -> Accessibility
+                // so the user gets immediate action even if macOS throttles the system alert.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
             }
         }
 
         if Thread.isMainThread {
-            invokePrompt()
+            invoke()
         } else {
             DispatchQueue.main.sync {
-                invokePrompt()
+                invoke()
             }
         }
         return granted
-    }
-
-    func resolveBrowserBundleId(preferredPid: pid_t? = nil) -> String {
-        if let pid = preferredPid, pid > 1,
-           let app = NSRunningApplication(processIdentifier: pid),
-           !app.isTerminated,
-           let bid = app.bundleIdentifier {
-            return bid
-        }
-        let running = NSWorkspace.shared.runningApplications
-        if let front = running.first(where: { app in
-            app.isActive && app.bundleIdentifier.map { kBrowserBundleIdentifiers.contains($0) } == true
-        }), let bid = front.bundleIdentifier {
-            return bid
-        }
-        if running.contains(where: { $0.bundleIdentifier == "com.google.Chrome" }) {
-            return "com.google.Chrome"
-        }
-        return running.first(where: { app in
-            app.bundleIdentifier.map { kBrowserBundleIdentifiers.contains($0) } == true
-        })?.bundleIdentifier ?? "com.google.Chrome"
     }
 
     func findBrowserAppElement(preferredPid: pid_t? = nil) -> AXUIElement? {
@@ -1037,8 +1007,7 @@ final class SessionMonitor {
                 return
             }
 
-            let targetBundleId = controller.resolveBrowserBundleId(preferredPid: preferredPid)
-            guard controller.checkAccessibility(targetBundleId: targetBundleId),
+            guard controller.checkAccessibility(),
                   let app = controller.findBrowserAppElement(preferredPid: preferredPid),
                   let window = controller.findTargetWindow(app: app, hint: windowHint)
             else {
@@ -1194,11 +1163,10 @@ final class HelperSocketServer {
             }
 
             let requestId = msg.requestId ?? ""
-            let targetBundleId = controller.resolveBrowserBundleId(preferredPid: clientBrowserPid)
 
             switch msg.action {
             case "ping":
-                let trusted = controller.checkAccessibility(targetBundleId: targetBundleId)
+                let trusted = controller.checkAccessibility()
                 var panelDict: [String: Any] = ["isOpen": false]
                 if trusted,
                    let app = controller.findBrowserAppElement(preferredPid: clientBrowserPid),
@@ -1219,7 +1187,7 @@ final class HelperSocketServer {
 
             case "request_permission":
                 onRequestPermission?()
-                let granted = controller.requestAccessibilityPrompt(targetBundleId: targetBundleId)
+                let granted = controller.requestAccessibilityPromptAndOpenSettings()
                 messenger.sendJSON([
                     "requestId": requestId,
                     "ok": true,
@@ -1228,7 +1196,7 @@ final class HelperSocketServer {
                 ])
 
             case "enter_fullscreen":
-                let trusted = controller.checkAccessibility(targetBundleId: targetBundleId)
+                let trusted = controller.checkAccessibility()
                 guard trusted else {
                     messenger.sendJSON([
                         "requestId": requestId,
@@ -1295,7 +1263,7 @@ final class HelperSocketServer {
                 messenger.sendJSON(response)
 
             case "exit_fullscreen":
-                let trusted = controller.checkAccessibility(targetBundleId: targetBundleId)
+                let trusted = controller.checkAccessibility()
                 let sessionId = msg.sessionId ?? ""
                 let userToggled = !sessionId.isEmpty && monitor.didUserToggle(sessionId: sessionId)
                 if !sessionId.isEmpty {
@@ -1363,7 +1331,7 @@ final class HelperSocketServer {
                 ])
 
             case "stop_monitor":
-                let trusted = controller.checkAccessibility(targetBundleId: targetBundleId)
+                let trusted = controller.checkAccessibility()
                 if let sessionId = msg.sessionId, !sessionId.isEmpty {
                     monitor.stop(sessionId: sessionId)
                 }
@@ -1448,7 +1416,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let detailLabel = NSTextField(wrappingLabelWithString: "")
     private let loginCheckbox = NSButton(checkboxWithTitle: "开机自动启动", target: nil, action: nil)
     private let primaryButton = NSButton(title: "", target: nil, action: nil)
-    private let settingsButton = NSButton(title: "打开系统设置", target: nil, action: nil)
 
     private var refreshTimer: Timer?
     var onStatusChange: ((Bool) -> Void)?
@@ -1558,16 +1525,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         primaryButton.target = self
         primaryButton.action = #selector(onPrimaryClick)
 
-        settingsButton.bezelStyle = .rounded
-        settingsButton.target = self
-        settingsButton.action = #selector(onOpenSettingsClick)
-
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         actionRow.addArrangedSubview(loginCheckbox)
         actionRow.addArrangedSubview(spacer)
-        actionRow.addArrangedSubview(settingsButton)
         actionRow.addArrangedSubview(primaryButton)
 
         root.addArrangedSubview(header)
@@ -1586,8 +1548,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func refreshState() {
-        let targetBundleId = controller.resolveBrowserBundleId()
-        let trusted = controller.checkAccessibility(targetBundleId: targetBundleId)
+        let trusted = controller.checkAccessibility()
 
         if #available(macOS 13.0, *) {
             loginCheckbox.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
@@ -1599,33 +1560,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         if trusted {
             statusDot.layer?.backgroundColor = NSColor.systemGreen.cgColor
             statusLabel.stringValue = "运行正常"
-            detailLabel.stringValue = "本地助手已就绪。关闭此窗口后会在顶部菜单栏继续运行。"
+            detailLabel.stringValue = "本地助手运行中，关闭窗口后会在顶部菜单栏继续运行。"
             primaryButton.title = "隐藏窗口"
-            settingsButton.isHidden = true
         } else {
             statusDot.layer?.backgroundColor = NSColor.systemOrange.cgColor
             statusLabel.stringValue = "需要辅助功能权限"
-            detailLabel.stringValue = "需要辅助功能权限才能在视频全屏时自动收起和恢复侧边栏。"
-            primaryButton.title = "请求辅助功能权限"
-            settingsButton.isHidden = false
+            detailLabel.stringValue = "点击下方按钮前往系统设置，在「辅助功能」中开启 Auto Side Panel。"
+            primaryButton.title = "开启辅助功能权限"
         }
 
         onStatusChange?(trusted)
     }
 
     @objc private func onPrimaryClick() {
-        let targetBundleId = controller.resolveBrowserBundleId()
-        if controller.checkAccessibility(targetBundleId: targetBundleId) {
+        if controller.checkAccessibility() {
             window?.close()
         } else {
-            _ = controller.requestAccessibilityPrompt(targetBundleId: targetBundleId)
+            _ = controller.requestAccessibilityPromptAndOpenSettings()
             refreshState()
-        }
-    }
-
-    @objc private func onOpenSettingsClick() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
         }
     }
 
@@ -1694,7 +1646,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         windowController = wc
 
-        let trusted = controller.checkAccessibility(targetBundleId: controller.resolveBrowserBundleId())
+        let trusted = controller.checkAccessibility()
         if startInBackground && trusted {
             NSApp.setActivationPolicy(.accessory)
         } else {
