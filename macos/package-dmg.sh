@@ -31,14 +31,7 @@ swiftc -O -target x86_64-apple-macos14.0 -framework Cocoa -framework Application
 lipo -create "${BUILD_DIR}/app-arm64" "${BUILD_DIR}/app-x86_64" \
   -output "${APP_DIR}/Contents/MacOS/AutoSidePanel"
 
-swiftc -O -target arm64-apple-macos14.0 -framework Cocoa \
-  "${SCRIPT_DIR}/BridgeMain.swift" -o "${BUILD_DIR}/bridge-arm64"
-swiftc -O -target x86_64-apple-macos14.0 -framework Cocoa \
-  "${SCRIPT_DIR}/BridgeMain.swift" -o "${BUILD_DIR}/bridge-x86_64"
-lipo -create "${BUILD_DIR}/bridge-arm64" "${BUILD_DIR}/bridge-x86_64" \
-  -output "${APP_DIR}/Contents/MacOS/native-bridge"
-
-chmod +x "${APP_DIR}/Contents/MacOS/AutoSidePanel" "${APP_DIR}/Contents/MacOS/native-bridge"
+chmod +x "${APP_DIR}/Contents/MacOS/AutoSidePanel"
 
 echo "[2/6] 生成 AppIcon.icns 与 Info.plist..."
 ICONSET_DIR="${BUILD_DIR}/AppIcon.iconset"
@@ -124,16 +117,11 @@ func drawIcon(size: Int, path: String) {
 }
 
 let specs: [(Int, String)] = [
-    (16, "icon_16x16.png"),
-    (32, "icon_16x16@2x.png"),
-    (32, "icon_32x32.png"),
-    (64, "icon_32x32@2x.png"),
-    (128, "icon_128x128.png"),
-    (256, "icon_128x128@2x.png"),
-    (256, "icon_256x256.png"),
-    (512, "icon_256x256@2x.png"),
-    (512, "icon_512x512.png"),
-    (1024, "icon_512x512@2x.png")
+    (16, "icon_16x16.png"), (32, "icon_16x16@2x.png"),
+    (32, "icon_32x32.png"), (64, "icon_32x32@2x.png"),
+    (128, "icon_128x128.png"), (256, "icon_128x128@2x.png"),
+    (256, "icon_256x256.png"), (512, "icon_256x256@2x.png"),
+    (512, "icon_512x512.png"), (1024, "icon_512x512@2x.png")
 ]
 for (sz, name) in specs {
     drawIcon(size: sz, path: "\(outDir)/\(name)")
@@ -163,9 +151,9 @@ cat > "${APP_DIR}/Contents/Info.plist" <<'EOF'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.2.0</string>
+  <string>2.0.0</string>
   <key>CFBundleVersion</key>
-  <string>3</string>
+  <string>4</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>NSHighResolutionCapable</key>
@@ -185,12 +173,8 @@ if [ "${LOCAL_MODE}" -eq 0 ]; then
   fi
 
   echo "[3/6] 使用 Developer ID 证书签名：${SIGN_IDENTITY}"
-  codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" \
-    "${APP_DIR}/Contents/MacOS/native-bridge"
-  codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" \
-    "${APP_DIR}/Contents/MacOS/AutoSidePanel"
-  codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" \
-    "${APP_DIR}"
+  codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}/Contents/MacOS/AutoSidePanel"
+  codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_DIR}"
   codesign --verify --deep --strict --verbose=2 "${APP_DIR}"
 else
   LOCAL_IDENTITY="${SIGN_IDENTITY:-}"
@@ -199,7 +183,6 @@ else
   fi
   if [ -n "${LOCAL_IDENTITY}" ]; then
     echo "[3/6] 本地测试模式，使用开发证书签名：${LOCAL_IDENTITY}"
-    codesign --force --sign "${LOCAL_IDENTITY}" "${APP_DIR}/Contents/MacOS/native-bridge"
     codesign --force --sign "${LOCAL_IDENTITY}" "${APP_DIR}/Contents/MacOS/AutoSidePanel"
     codesign --force --sign "${LOCAL_IDENTITY}" "${APP_DIR}"
   else
@@ -227,16 +210,9 @@ func renderBackground(scale: CGFloat, outPath: String) {
     let ph = Int(height * scale)
 
     let rep = NSBitmapImageRep(
-        bitmapDataPlanes: nil,
-        pixelsWide: pw,
-        pixelsHigh: ph,
-        bitsPerSample: 8,
-        samplesPerPixel: 4,
-        hasAlpha: true,
-        isPlanar: false,
-        colorSpaceName: .deviceRGB,
-        bytesPerRow: 0,
-        bitsPerPixel: 0
+        bitmapDataPlanes: nil, pixelsWide: pw, pixelsHigh: ph, bitsPerSample: 8,
+        samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
     )!
     rep.size = NSSize(width: width, height: height)
 
@@ -256,7 +232,6 @@ func renderBackground(scale: CGFloat, outPath: String) {
         ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: height), end: CGPoint(x: 0, y: 0), options: [])
     }
 
-    // Subtle card frame around drop zone
     let cardRect = CGRect(x: 42, y: 74, width: width - 84, height: 192)
     let cardPath = CGPath(roundedRect: cardRect, cornerWidth: 18, cornerHeight: 18, transform: nil)
     ctx.saveGState()
@@ -269,7 +244,6 @@ func renderBackground(scale: CGFloat, outPath: String) {
     ctx.strokePath()
     ctx.restoreGState()
 
-    // Center drag arrow (left -> right)
     let cy: CGFloat = 172
     let arrowColor = CGColor(red: 0.16, green: 0.42, blue: 0.92, alpha: 0.90)
     ctx.saveGState()
